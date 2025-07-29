@@ -1,0 +1,51 @@
+version: '3'
+services:
+  # React client with nginx
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile.prod
+      args:
+        - REACT_APP_STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/prod.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - server
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # Express server
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.prod
+    env_file:
+      - ./server/.env.prod
+    environment:
+      - NODE_ENV=production
+      - MONGO_URI=mongodb://mongo:27017/askchat
+    depends_on:
+      - mongo
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # MongoDB
+  mongo:
+    image: mongo:latest
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - app-network
+    restart: unless-stopped
+
+volumes:
+  mongo-data:
+
+networks:
+  app-network:
+    driver: bridge 

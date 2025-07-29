@@ -1,0 +1,54 @@
+version: '3'
+services:
+  # React client with nginx
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile.prod
+      args:
+        - REACT_APP_STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/prod.conf:/etc/nginx/conf.d/default.conf
+    depends_on:
+      - server
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # Express server
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile.prod
+    env_file:
+      - ./server/.env  # Use local .env file with test keys
+    volumes:
+      - ./agent-output:/app/agent-sessions
+    environment:
+      - NODE_ENV=development  # Set to development for local testing
+      - MONGO_URI=mongodb://mongo:27017/askchat-dev  # Use dev database
+      - AGENT_WORKING_DIR=/app/agent-sessions
+    depends_on:
+      - mongo
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # MongoDB
+  mongo:
+    image: mongo:latest
+    volumes:
+      - mongo-data-dev:/data/db  # Separate volume for dev data
+    networks:
+      - app-network
+    restart: unless-stopped
+
+volumes:
+  mongo-data-dev:  # Separate dev database volume
+
+networks:
+  app-network:
+    driver: bridge 

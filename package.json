@@ -1,0 +1,25 @@
+{
+  "scripts": {
+    "dev": "concurrently \"cd client && npm start\" \"cd server && npm run dev\"",
+    "build": "cd client && npm run build && cd ../server && npm run build",
+    "start": "cd server && npm start",
+    "deploy": "./deploy.sh",
+    "deploy:local": "./deploy-local.sh",
+    "deploy:prod": "docker-compose -f docker-compose.prod.yml up --build -d",
+    "stop:prod": "docker-compose -f docker-compose.prod.yml down",
+    "stop:local": "docker-compose -f docker-compose.local.yml down",
+    "logs:prod": "docker-compose -f docker-compose.prod.yml logs -f",
+    "logs:local": "docker-compose -f docker-compose.local.yml logs -f"
+  },
+  "dependencies": {
+    "axios": "^1.11.0",
+    "openai": "^4.96.0",
+    "react-router-dom": "^7.5.3",
+    "react-syntax-highlighter": "^15.6.1",
+    "react-textarea-autosize": "^8.5.9"
+  },
+  "devDependencies": {
+    "@types/react-syntax-highlighter": "^15.5.13",
+    "concurrently": "^8.2.2"
+  }
+}

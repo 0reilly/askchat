@@ -1,0 +1,85 @@
+version: '3'
+services:
+  # Nginx service
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx:/etc/nginx/conf.d
+    depends_on:
+      - client
+      - server
+    networks:
+      - app-network
+
+  # React client
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    volumes:
+      - ./client:/app
+      - /app/node_modules
+    environment:
+      - NODE_ENV=development
+      - WATCHPACK_POLLING=true
+    networks:
+      - app-network
+
+  # Express server
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    env_file:
+      - ./server/.env
+    volumes:
+      - ./server:/app
+      - /app/node_modules
+      - ./agent-output:/app/agent-sessions
+    environment:
+      - NODE_ENV=development
+      - MONGO_URI=mongodb://mongo:27017/askchat
+      - AGENT_WORKING_DIR=/app/agent-sessions
+    ports:
+      - "5001:5000"
+    depends_on:
+      - mongo
+    networks:
+      - app-network
+
+  # MongoDB
+  mongo:
+    image: mongo:latest
+    ports:
+      - "27018:27017"
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - app-network
+
+  # Claude Agent Service (commented out - directory doesn't exist)
+  # agent-service:
+  #   build:
+  #     context: ./agent-service
+  #     dockerfile: Dockerfile
+  #   env_file:
+  #     - ./server/.env  # Share environment with server
+  #   volumes:
+  #     - agent-workspace:/workspace
+  #     - ./:/shared  # Mount project root for access to codebase
+  #   environment:
+  #     - NODE_ENV=development
+  #   ports:
+  #     - "8000:8000"  # Expose for debugging (optional)
+  #   networks:
+  #     - app-network
+
+volumes:
+  mongo-data:
+  # agent-workspace:
+
+networks:
+  app-network:
+    driver: bridge 

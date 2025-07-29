@@ -1,0 +1,92 @@
+import { Anthropic } from '@anthropic-ai/sdk';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+// Validate ANTHROPIC_API_KEY
+if (!process.env.ANTHROPIC_API_KEY) {
+    console.warn('ANTHROPIC_API_KEY is not set. Image description via Claude will fail.');
+}
+
+const anthropic = new Anthropic({
+    apiKey: process.env.ANTHROPIC_API_KEY,
+});
+
+const CLAUDE_VISION_MODEL = 'claude-3-5-sonnet-20240620';
+
+/**
+ * Describes an image using the Anthropic Claude 3.5 Sonnet model.
+ * @param imageDataUri The full base64 encoded data URI of the image (e.g., "data:image/jpeg;base64,...").
+ * @returns A promise that resolves with the description string.
+ * @throws Throws an error if the API call fails or the input is invalid.
+ */
+export async function describeImageWithClaude(imageDataUri: string): Promise<string> {
+    console.log('[Claude Vision Service] Requesting description for provided image URI...');
+
+    // 1. Validate and Parse Data URI
+    const match = imageDataUri.match(/^data:(image\/\w+);base64,(.*)$/);
+    if (!match) {
+        throw new Error('Invalid image data URI format.');
+    }
+    const mediaType = match[1] as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp'; // Type assertion for clarity
+    const base64Data = match[2];
+
+    if (!base64Data) {
+        throw new Error('No base64 data found in image URI.');
+    }
+
+    // 2. Make API Call to Anthropic
+    try {
+        const response = await anthropic.messages.create({
+            model: CLAUDE_VISION_MODEL,
+            max_tokens: 1024, // Adjust as needed
+            messages: [
+                {
+                    role: 'user',
+                    content: [
+                        {
+                            type: 'image',
+                            source: {
+                                type: 'base64',
+                                media_type: mediaType,
+                                data: base64Data,
+                            },
+                        },
+                        {
+                            type: 'text',
+                            text: 'Describe this image in detail. What is happening? What objects are present? What is the style?' // You can customize this prompt
+                        },
+                    ],
+                },
+            ],
+        });
+
+        console.log('[Claude Vision Service] Received response from Anthropic.');
+
+        // 3. Extract Description (with type checking)
+        const firstContentBlock = response.content[0];
+
+        if (firstContentBlock && firstContentBlock.type === 'text') {
+            const description = firstContentBlock.text.trim();
+            console.log('[Claude Vision Service] Extracted description.');
+            return description;
+        } else {
+            console.error('[Claude Vision Service] Unexpected response format: First content block is not text.', JSON.stringify(response, null, 2));
+            throw new Error('Failed to extract description from Claude response. Unexpected format.');
+        }
+
+    } catch (error: any) {
+        console.error('[Claude Vision Service] Error calling Anthropic API:', error);
+        // Rethrow a more specific error or handle different Anthropic errors
+        throw new Error(`Failed to get description from Claude: ${error.message || 'Unknown error'}`);
+    }
+}
+
+// Remove the old Replicate-based function
+/*
+import Replicate from 'replicate';
+// ... (rest of old Replicate code)
+export async function describeImageWithMolmo(imageDataUri: string): Promise<string> {
+    // ... (old implementation)
+}
+*/ 
