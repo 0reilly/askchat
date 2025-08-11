@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "AskChat",
+    "slug": "askchat-mobile",
+    "version": "1.0.1",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.askchat.mobile",
+      "infoPlist": {
+        "NSPhotoLibraryAddUsageDescription": "Allow AskChat to save generated images to your photo library.",
+        "NSPhotoLibraryUsageDescription": "Allow AskChat to access your photo library to save images."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      },
+      "edgeToEdgeEnabled": true,
+      "package": "com.askchat.mobile",
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-image-picker",
+      "expo-document-picker",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Allow AskChat to access your photo library to save images."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "c14ef928-f665-488a-9531-f72d85778723"
+      }
+    }
+  }
+}

@@ -1,173 +1,257 @@
 # AskChat Production Deployment Guide
 
-This guide will help you deploy AskChat to production using Docker.
+This guide will help you deploy AskChat to production with automated registration emails and usage limits.
 
 ## Prerequisites
 
 - Docker and Docker Compose installed
-- All required API keys and secrets
-- Domain name (optional, for custom domain)
+- A domain name (optional but recommended)
+- API keys for the required services
+- Email service configuration
+
+## Required API Keys
+
+You'll need the following API keys:
+
+1. **OpenRouter API Key** - For AI model access
+2. **Anthropic API Key** - For web search and image analysis
+3. **Stripe Keys** - For payment processing
+4. **Email Service** - For automated emails (Resend, Mailgun, Postmark, Brevo, SMTP, Gmail, or SendGrid)
 
 ## Quick Deployment
 
-### 1. Set up environment variables
+1. **Clone the repository:**
+   ```bash
+   git clone <your-repo-url>
+   cd askchat-app
+   ```
 
-Copy the environment template and fill in your values:
+2. **Configure environment variables:**
+   ```bash
+   cp server/env.prod.template server/.env.prod
+   # Edit server/.env.prod with your configuration
+   ```
 
-```bash
-cp server/env.prod.template server/.env.prod
-```
+3. **Run the deployment script:**
+   ```bash
+   ./deploy-production.sh
+   ```
 
-Edit `server/.env.prod` and fill in all the required values:
+## Manual Deployment
 
-- `OPENROUTER_API_KEY`: Your OpenRouter API key
-- `JWT_SECRET`: A secure random string (minimum 32 characters)
-- `STRIPE_SECRET_KEY`: Your Stripe secret key
-- `STRIPE_PUBLISHABLE_KEY`: Your Stripe publishable key
-- `STRIPE_WEBHOOK_SECRET`: Your Stripe webhook secret
-- `REPLICATE_API_TOKEN`: Your Replicate API token for image generation
+If you prefer to deploy manually:
 
-### 2. Deploy
+1. **Configure environment variables** in `server/.env.prod`
+2. **Build and start containers:**
+   ```bash
+   docker-compose -f docker-compose.prod.yml up -d --build
+   ```
 
-Run the deployment script:
-
-```bash
-./deploy.sh
-```
-
-Or manually:
-
-```bash
-docker-compose -f docker-compose.prod.yml up --build -d
-```
-
-### 3. Verify deployment
-
-Check that all services are running:
-
-```bash
-docker-compose -f docker-compose.prod.yml ps
-```
-
-View logs:
-
-```bash
-docker-compose -f docker-compose.prod.yml logs -f
-```
-
-Your application should be available at `http://localhost` (or your domain).
-
-## Production Architecture
-
-The production setup includes:
-
-- **Nginx**: Reverse proxy serving React build and routing API requests
-- **React Client**: Optimized production build served as static files
-- **Express Server**: Node.js API server running the built TypeScript code
-- **MongoDB**: Database for storing conversations and user data
-
-## Environment Variables
+## Environment Configuration
 
 ### Required Variables
 
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `OPENROUTER_API_KEY` | OpenRouter API key for AI responses | `sk-or-...` |
-| `JWT_SECRET` | Secret for JWT token signing | `your-secure-32-char-secret` |
-| `STRIPE_SECRET_KEY` | Stripe secret key for payments | `sk_live_...` |
-| `STRIPE_PUBLISHABLE_KEY` | Stripe publishable key for client-side | `pk_live_...` |
-| `STRIPE_WEBHOOK_SECRET` | Stripe webhook endpoint secret | `whsec_...` |
-| `REPLICATE_API_TOKEN` | Replicate API token for image generation | `r8_...` |
-
-### Optional Variables
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `MONGO_URI` | MongoDB connection string | `mongodb://mongo:27017/askchat` |
-| `PORT` | Server port | `5000` |
-| `CORS_ORIGINS` | Allowed CORS origins | `http://localhost` |
-
-## Management Commands
-
-### Deploy/Update
 ```bash
-npm run deploy
-# or
-./deploy.sh
+# AI Services
+OPENROUTER_API_KEY=your_openrouter_api_key
+ANTHROPIC_API_KEY=your_anthropic_api_key
+
+# Authentication
+JWT_SECRET=your_very_secure_jwt_secret_minimum_32_characters
+
+# Stripe Configuration
+STRIPE_SECRET_KEY=your_stripe_secret_key
+STRIPE_PUBLISHABLE_KEY=your_stripe_publishable_key
+STRIPE_WEBHOOK_SECRET=your_stripe_webhook_secret
+
+# Application URLs
+FRONTEND_URL=https://yourdomain.com
 ```
 
-### Stop services
+### Email Configuration (Choose One)
+
+**Option 1: Resend (Recommended)**
 ```bash
-npm run stop:prod
+RESEND_API_KEY=your_resend_api_key
 ```
 
-### View logs
+**Option 2: Mailgun (Enterprise-grade)**
 ```bash
-npm run logs:prod
+MAILGUN_API_KEY=your_mailgun_api_key
+MAILGUN_DOMAIN=your_mailgun_domain
+MAILGUN_SMTP_USER=postmaster@your_mailgun_domain
 ```
 
-### Restart specific service
+**Option 3: Postmark (Transactional email specialist)**
 ```bash
-docker-compose -f docker-compose.prod.yml restart server
+POSTMARK_API_KEY=your_postmark_api_key
 ```
+
+**Option 4: Brevo (formerly Sendinblue - all-in-one)**
+```bash
+BREVO_API_KEY=your_brevo_api_key
+BREVO_SMTP_USER=your_brevo_smtp_user
+```
+
+**Option 5: SMTP**
+```bash
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_SECURE=false
+SMTP_USER=your_email@gmail.com
+SMTP_PASS=your_app_password
+```
+
+**Option 6: Gmail (Simpler)**
+```bash
+GMAIL_USER=your_email@gmail.com
+GMAIL_APP_PASSWORD=your_app_password
+```
+
+**Option 7: SendGrid (Legacy)**
+```bash
+SENDGRID_API_KEY=your_sendgrid_api_key
+```
+
+**Email Sender Configuration**
+```bash
+FROM_EMAIL=noreply@yourdomain.com
+FROM_NAME=AskChat
+APP_NAME=AskChat
+```
+
+## Features Implemented
+
+### 1. Automated Registration Emails
+
+- **Welcome Email**: Sent automatically when users register
+- **Subscription Email**: Sent when users hit their message limit
+- **Email Templates**: Beautiful HTML emails with branding
+- **Multiple Email Providers**: Support for SMTP, Gmail, and SendGrid
+
+### 2. Usage Limits
+
+- **Free Plan**: 10 messages per 12 hours
+- **Premium Plan**: Unlimited messages
+- **Automatic Tracking**: Usage is tracked per user
+- **Limit Enforcement**: Users are blocked when limit is reached
+- **Subscription Prompts**: Automatic emails when limits are hit
+
+### 3. Production Ready
+
+- **Docker Containers**: Isolated services
+- **Nginx Reverse Proxy**: SSL termination and static file serving
+- **MongoDB**: Persistent data storage
+- **Health Checks**: Service monitoring
+- **Logging**: Comprehensive logging for debugging
+
+## Usage Limit Configuration
+
+The usage limits are configured in `server/src/services/usageService.ts`:
+
+```typescript
+private readonly FREE_MESSAGES_LIMIT = 10;
+private readonly FREE_PERIOD_HOURS = 12;
+```
+
+You can modify these values to change the limits.
+
+## Email Templates
+
+Email templates are located in `server/src/services/emailService.ts`:
+
+- **Welcome Email**: Introduces features and usage limits
+- **Subscription Email**: Promotes premium upgrade with benefits
+
+## Monitoring and Management
+
+### View Logs
+```bash
+# All services
+docker-compose -f docker-compose.prod.yml logs -f
+
+# Specific service
+docker-compose -f docker-compose.prod.yml logs -f server
+```
+
+### Check Status
+```bash
+docker-compose -f docker-compose.prod.yml ps
+```
+
+### Restart Services
+```bash
+docker-compose -f docker-compose.prod.yml restart
+```
+
+### Update and Redeploy
+```bash
+git pull
+./deploy-production.sh
+```
+
+## API Endpoints
+
+### Authentication
+- `POST /api/auth/register` - User registration (sends welcome email)
+- `POST /api/auth/login` - User login
+- `GET /api/auth/me` - Get current user
+- `GET /api/auth/usage` - Get user usage information
+
+### Chat
+- `POST /api/chat/stream` - Send message (enforces usage limits)
+- `GET /api/chat/history` - Get conversation history
+
+### Billing
+- `POST /api/billing/create-premium-checkout-session` - Create subscription
+- `POST /api/billing/create-portal-session` - Manage subscription
 
 ## Troubleshooting
 
-### Common Issues
+### Email Issues
+1. Check email configuration in `.env.prod`
+2. Verify API keys and credentials
+3. Check email service logs
+4. Test email connection
 
-1. **Services not starting**: Check logs for specific error messages
-2. **Database connection issues**: Ensure MongoDB is running and accessible
-3. **API key errors**: Verify all environment variables are set correctly
-4. **Build failures**: Check for missing dependencies or build errors
+### Usage Limit Issues
+1. Check MongoDB connection
+2. Verify user authentication
+3. Check usage service logs
+4. Reset user usage if needed
 
-### Useful Commands
-
-```bash
-# Check service status
-docker-compose -f docker-compose.prod.yml ps
-
-# View logs for specific service
-docker-compose -f docker-compose.prod.yml logs server
-
-# Execute command in running container
-docker-compose -f docker-compose.prod.yml exec server sh
-
-# Rebuild specific service
-docker-compose -f docker-compose.prod.yml up --build -d server
-```
+### General Issues
+1. Check Docker container logs
+2. Verify environment variables
+3. Check network connectivity
+4. Restart services if needed
 
 ## Security Considerations
 
-1. **Environment Variables**: Never commit `.env.prod` to version control
-2. **JWT Secret**: Use a strong, random secret for JWT signing
-3. **HTTPS**: Configure SSL/TLS certificates for production domains
-4. **Firewall**: Restrict access to necessary ports only
-5. **Updates**: Regularly update dependencies and base images
+1. **JWT Secret**: Use a strong, unique secret
+2. **API Keys**: Keep all API keys secure
+3. **HTTPS**: Always use HTTPS in production
+4. **Firewall**: Configure firewall rules appropriately
+5. **Updates**: Keep dependencies updated
 
-## Scaling
+## Scaling Considerations
 
-For high-traffic scenarios, consider:
+For high-traffic deployments:
 
-1. **Load Balancing**: Use multiple server instances behind a load balancer
-2. **Database Scaling**: Use MongoDB replica sets or sharding
-3. **Caching**: Implement Redis for session storage and caching
-4. **CDN**: Use a CDN for static asset delivery
+1. **Load Balancing**: Use multiple server instances
+2. **Database**: Consider MongoDB Atlas or similar
+3. **Caching**: Add Redis for session storage
+4. **CDN**: Use CDN for static assets
+5. **Monitoring**: Add application monitoring
 
-## Monitoring
+## Support
 
-Set up monitoring for:
+For issues or questions:
+1. Check the logs first
+2. Review this documentation
+3. Check the GitHub issues
+4. Contact support if needed
 
-- Application health checks
-- Database performance
-- API response times
-- Error rates and logs
-- Resource usage (CPU, memory, disk)
+## License
 
-## Backup
-
-Regular backups should include:
-
-- MongoDB database dumps
-- Environment configuration files
-- Application logs
-- SSL certificates (if applicable) 
+This deployment guide is part of the AskChat project. Please refer to the main project license for terms and conditions. 

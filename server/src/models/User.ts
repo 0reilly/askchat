@@ -9,6 +9,11 @@ export interface IUser extends Document {
   createdAt: Date;
   updatedAt: Date;
   isGuest?: boolean; // Add field to identify guest users
+  
+  // Apple Sign-In fields
+  appleId?: string;
+  appleEmail?: string;
+  authProvider?: 'email' | 'apple';
 
   // Stripe and Subscription Fields
   stripeCustomerId?: string;
@@ -16,6 +21,37 @@ export interface IUser extends Document {
   subscriptionTier?: 'free' | 'premium'; // Example tiers
   subscriptionStatus?: 'active' | 'canceled' | 'past_due' | 'unpaid' | 'incomplete' | 'incomplete_expired' | 'trialing'; // Common Stripe statuses
   usagePeriodEnd?: Date;
+  nextBillingDate?: Date; // When the subscription will next be billed
+  lastRenewalReminderSent?: Date; // Track when last reminder was sent
+  
+  // RevenueCat Fields
+  revenueCatUserId?: string;
+  
+  // Renewal Reminder History
+  renewalReminderHistory?: Array<{
+    sentAt: Date;
+    daysBeforeRenewal: number;
+    reminderType: string;
+  }>;
+  
+  // Email Flow History
+  emailFlowHistory?: {
+    [flowId: string]: {
+      [emailDay: number]: {
+        sent: boolean;
+        sentAt: Date;
+        template: string;
+      };
+    };
+  };
+  
+  // Usage Tracking Fields
+  usagePeriods?: Array<{
+    start: Date;
+    end: Date;
+    messagesUsed: number;
+  }>;
+  lastSubscriptionEmailSent?: Date;
 }
 
 // Interface for the User model (static methods, etc.)
@@ -33,9 +69,25 @@ const UserSchema: Schema<IUser> = new Schema({
   },
   password: {
     type: String,
-    required: [true, 'Please provide a password'],
+    required: function() { return !this.appleId; }, // Password required only if not Apple user
     minlength: 6,
     select: false // Don't automatically return password field on queries
+  },
+  // Apple Sign-In fields
+  appleId: {
+    type: String,
+    unique: true,
+    sparse: true, // Allows multiple null/undefined values but unique if set
+    index: true,
+  },
+  appleEmail: {
+    type: String,
+    lowercase: true,
+  },
+  authProvider: {
+    type: String,
+    enum: ['email', 'apple'],
+    default: 'email',
   },
   isGuest: {
     type: Boolean,
@@ -65,6 +117,73 @@ const UserSchema: Schema<IUser> = new Schema({
     default: null, 
   },
   usagePeriodEnd: {
+    type: Date,
+  },
+  nextBillingDate: {
+    type: Date,
+    index: true, // Index for efficient queries in reminder service
+  },
+  lastRenewalReminderSent: {
+    type: Date,
+  },
+  // RevenueCat Fields
+  revenueCatUserId: {
+    type: String,
+    unique: true,
+    sparse: true,
+    index: true,
+  },
+  // Renewal Reminder History
+  renewalReminderHistory: [{
+    sentAt: {
+      type: Date,
+      required: true
+    },
+    daysBeforeRenewal: {
+      type: Number,
+      required: true
+    },
+    reminderType: {
+      type: String,
+      default: 'renewal'
+    }
+  }],
+  // Email Flow History
+  emailFlowHistory: {
+    type: Map,
+    of: {
+      type: Map,
+      of: {
+        sent: {
+          type: Boolean,
+          default: false
+        },
+        sentAt: {
+          type: Date,
+          default: Date.now
+        },
+        template: {
+          type: String
+        }
+      }
+    }
+  },
+  // Usage Tracking Fields
+  usagePeriods: [{
+    start: {
+      type: Date,
+      required: true
+    },
+    end: {
+      type: Date,
+      required: true
+    },
+    messagesUsed: {
+      type: Number,
+      default: 0
+    }
+  }],
+  lastSubscriptionEmailSent: {
     type: Date,
   }
 }, {

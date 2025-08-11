@@ -31,6 +31,8 @@ services:
       - NODE_ENV=development  # Set to development for local testing
       - MONGO_URI=mongodb://mongo:27017/askchat-dev  # Use dev database
       - AGENT_WORKING_DIR=/app/agent-sessions
+    ports:
+      - "3001:5000"  # Expose server port for mobile app access
     depends_on:
       - mongo
     networks:

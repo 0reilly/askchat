@@ -8,6 +8,10 @@ const dotenv_1 = __importDefault(require("dotenv"));
 // Import the configured app instance from server.ts
 // This will also execute server.ts, including the app.listen call at the end
 require("./server");
+// Import subscription reminder service to initialize cron jobs
+require("./services/subscriptionReminderService");
+// Import email automation service to initialize cron jobs
+require("./services/emailAutomationService");
 // Load environment variables (might be redundant if server.ts also loads it, but safe)
 dotenv_1.default.config();
 // Remove duplicate app creation, middleware, route mounting, and app.listen

@@ -12,7 +12,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.callBflFluxDev = void 0;
+exports.callBflFluxDev = exports.callBflFluxKontextPro = void 0;
 const axios_1 = __importDefault(require("axios"));
 const dotenv_1 = __importDefault(require("dotenv"));
 const replicate_1 = __importDefault(require("replicate"));
@@ -23,7 +23,7 @@ if (!process.env.REPLICATE_API_TOKEN) {
     // throw new Error("FATAL ERROR: REPLICATE_API_TOKEN is not set.");
 }
 const replicate = new replicate_1.default();
-const MODEL_VERSION = "black-forest-labs/flux-dev"; // Define the model name/version
+const MODEL_VERSION = "black-forest-labs/flux-kontext-pro"; // Define the model name/version
 // Keep this helper function if needed elsewhere, 
 // but Replicate might handle image downloads if we pass URLs directly?
 // For now, assume we still need it if the source image URL needs fetching.
@@ -45,27 +45,23 @@ function getImageAsBase64(url) {
         }
     });
 }
-// Refactored function using Replicate client predictions
+// Refactored function using Replicate client predictions for Flux Kontext Pro
 // Accept full URI or null
-const callBflFluxDev = (prompt, imageUri) => __awaiter(void 0, void 0, void 0, function* () {
+const callBflFluxKontextPro = (prompt, imageUri) => __awaiter(void 0, void 0, void 0, function* () {
     console.log(`Submitting Replicate prediction task for ${MODEL_VERSION}. Prompt: "${prompt}", Image URI provided: ${!!imageUri}`);
-    // Construct the input object 
+    // Construct the input object for Flux Kontext Pro
     const input = {
         prompt: prompt,
-        aspect_ratio: "1:1",
-        megapixels: "1",
-        num_inference_steps: 28,
-        guidance: 3.5,
-        output_format: "webp",
-        go_fast: true,
-        // ...
+        aspect_ratio: "match_input_image", // Use match_input_image for better compatibility
+        output_format: "png", // Default to PNG for better quality
+        safety_tolerance: 2, // Default safety tolerance
+        prompt_upsampling: true, // Enable automatic prompt improvement
     };
     // Handle img2img case - Use URI directly
     if (imageUri) {
-        console.log('Adding image URI input and prompt_strength for img2img...');
+        console.log('Adding input_image for image editing...');
         // Pass the full data URI OR a public URL directly to Replicate
-        input.image = imageUri;
-        input.prompt_strength = 0.85;
+        input.input_image = imageUri;
     }
     console.log('Replicate Input Payload:', JSON.stringify(input).substring(0, 200) + '...');
     try {
@@ -86,10 +82,16 @@ const callBflFluxDev = (prompt, imageUri) => __awaiter(void 0, void 0, void 0, f
         console.log(`Prediction finished. Final status: ${prediction.status}`);
         // Step 3: Check status and extract output URL
         if (prediction.status === "succeeded") {
+            console.log("Replicate prediction succeeded. Raw output:", JSON.stringify(prediction.output));
             if (Array.isArray(prediction.output) && prediction.output.length > 0 && typeof prediction.output[0] === 'string') {
                 const imageUrl = prediction.output[0];
                 console.log("Image generated successfully (Replicate). URL:", imageUrl.substring(0, 50) + '...');
                 return imageUrl;
+            }
+            else if (typeof prediction.output === 'string') {
+                // Handle case where output is a direct string URL
+                console.log("Image generated successfully (Replicate). Direct URL:", prediction.output.substring(0, 50) + '...');
+                return prediction.output;
             }
             else {
                 console.error("Replicate prediction succeeded, but output format was unexpected:", prediction.output);
@@ -111,7 +113,9 @@ const callBflFluxDev = (prompt, imageUri) => __awaiter(void 0, void 0, void 0, f
         throw new Error(`Image generation failed (Replicate): ${error.message || 'Unknown error'}`);
     }
 });
-exports.callBflFluxDev = callBflFluxDev;
+exports.callBflFluxKontextPro = callBflFluxKontextPro;
+// Keep backward compatibility alias
+exports.callBflFluxDev = exports.callBflFluxKontextPro;
 // Remove previous BFL API interfaces and endpoint constants if no longer needed
 // interface BflSubmitResponse { ... }
 // interface BflResultResponse { ... }

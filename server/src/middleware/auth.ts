@@ -11,12 +11,14 @@ declare global {
   }
 }
 
-const JWT_SECRET = process.env.JWT_SECRET;
-
-if (!JWT_SECRET) {
-  console.error("FATAL ERROR: JWT_SECRET environment variable is not set for auth middleware.");
-  process.exit(1);
-}
+const getJwtSecret = () => {
+  const JWT_SECRET = process.env.JWT_SECRET;
+  if (!JWT_SECRET) {
+    console.error("FATAL ERROR: JWT_SECRET environment variable is not set for auth middleware.");
+    process.exit(1);
+  }
+  return JWT_SECRET;
+};
 
 interface JwtPayload {
     id: string;
@@ -50,7 +52,7 @@ export const protect = async (req: Request, res: Response, next: NextFunction) =
   try {
     // Verify token
     console.log(`[Auth Protect - ${req.method} ${req.path}] Verifying token from ${tokenSource}...`);
-    const decoded = jwt.verify(token, JWT_SECRET!) as JwtPayload;
+    const decoded = jwt.verify(token, getJwtSecret()) as JwtPayload;
     console.log(`[Auth Protect - ${req.method} ${req.path}] Token decoded. User ID: ${decoded.id}`);
 
     // Find user by ID 

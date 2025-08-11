@@ -27,10 +27,11 @@ const CLAUDE_VISION_MODEL = 'claude-3-5-sonnet-20240620';
 /**
  * Describes an image using the Anthropic Claude 3.5 Sonnet model.
  * @param imageDataUri The full base64 encoded data URI of the image (e.g., "data:image/jpeg;base64,...").
+ * @param userPrompt Optional user prompt to provide context for the analysis.
  * @returns A promise that resolves with the description string.
  * @throws Throws an error if the API call fails or the input is invalid.
  */
-function describeImageWithClaude(imageDataUri) {
+function describeImageWithClaude(imageDataUri, userPrompt) {
     return __awaiter(this, void 0, void 0, function* () {
         console.log('[Claude Vision Service] Requesting description for provided image URI...');
         // 1. Validate and Parse Data URI
@@ -62,7 +63,9 @@ function describeImageWithClaude(imageDataUri) {
                             },
                             {
                                 type: 'text',
-                                text: 'Describe this image in detail. What is happening? What objects are present? What is the style?' // You can customize this prompt
+                                text: userPrompt
+                                    ? `The user wants to know: "${userPrompt}"\n\nAnalyze this image in detail and provide relevant information that would help answer their question. Include:\n- What you see in the image\n- Any text, numbers, or data visible\n- Style, composition, and context\n- Any details that relate to the user's question`
+                                    : 'Analyze this image in detail. Describe what you see, including objects, text, style, composition, and any other relevant details that would be useful for understanding the image content.'
                             },
                         ],
                     },

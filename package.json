@@ -12,8 +12,10 @@
     "logs:local": "docker-compose -f docker-compose.local.yml logs -f"
   },
   "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.2.0",
     "axios": "^1.11.0",
     "openai": "^4.96.0",
+    "react-native-purchases": "^9.1.0",
     "react-router-dom": "^7.5.3",
     "react-syntax-highlighter": "^15.6.1",
     "react-textarea-autosize": "^8.5.9"

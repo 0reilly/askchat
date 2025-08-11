@@ -3,7 +3,13 @@ import dotenv from 'dotenv';
 
 // Import the configured app instance from server.ts
 // This will also execute server.ts, including the app.listen call at the end
-import './server'; 
+import './server';
+
+// Import subscription reminder service to initialize cron jobs
+import './services/subscriptionReminderService';
+
+// Import email automation service to initialize cron jobs
+import './services/emailAutomationService'; 
 
 // Load environment variables (might be redundant if server.ts also loads it, but safe)
 dotenv.config();

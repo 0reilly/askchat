@@ -1,5 +1,21 @@
 import express from 'express';
 import puppeteer from 'puppeteer';
+import axios from 'axios';
+import dotenv from 'dotenv';
+
+dotenv.config();
+
+const SERPER_API_KEY = process.env.SERPER_API_KEY;
+
+interface SerperSearchResult {
+    title: string;
+    snippet: string;
+    link: string;
+}
+
+interface SerperApiResponse {
+    organic: SerperSearchResult[];
+}
 
 const router = express.Router();
 
@@ -9,6 +25,59 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 async function performSearch(query: string): Promise<any[]> {
     console.log(`Performing web search for: "${query}"`);
+    
+    // Use Serper API if available, otherwise fall back to DuckDuckGo scraping
+    if (SERPER_API_KEY) {
+        console.log(`[Search Route] Using Serper API for search`);
+        return await performSerperSearch(query);
+    } else {
+        console.log(`[Search Route] SERPER_API_KEY not configured, falling back to DuckDuckGo scraping`);
+        return await performDuckDuckGoSearch(query);
+    }
+}
+
+// --- Serper API Search Function ---
+async function performSerperSearch(query: string): Promise<any[]> {
+    try {
+        const response = await axios.post('https://google.serper.dev/search', {
+            q: query,
+            num: 10, // Get 10 results
+            gl: 'us', // Country: United States
+            hl: 'en'  // Language: English
+        }, {
+            headers: {
+                'X-API-KEY': SERPER_API_KEY,
+                'Content-Type': 'application/json'
+            },
+            timeout: 10000 // 10 second timeout
+        });
+
+        if (response.status !== 200) {
+            throw new Error(`Serper API returned status ${response.status}`);
+        }
+
+        const data = response.data as SerperApiResponse;
+        console.log(`[Serper Search] Received ${data.organic?.length || 0} organic results`);
+
+        if (!data.organic || data.organic.length === 0) {
+            return [];
+        }
+
+        // Convert Serper results to our format
+        return data.organic.slice(0, 10).map((result: SerperSearchResult) => ({
+            title: result.title || '',
+            snippet: result.snippet || '',
+            link: result.link || ''
+        })).filter((result: any) => result.title && result.snippet && result.link);
+
+    } catch (error: any) {
+        console.error(`[Serper Search] Error:`, error.message);
+        return []; // Return empty array on error
+    }
+}
+
+// --- DuckDuckGo Search Function (Fallback) ---
+async function performDuckDuckGoSearch(query: string): Promise<any[]> {
     let browser = null;
     try {
         // Launch Puppeteer

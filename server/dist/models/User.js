@@ -57,9 +57,25 @@ const UserSchema = new mongoose_1.Schema({
     },
     password: {
         type: String,
-        required: [true, 'Please provide a password'],
+        required: function () { return !this.appleId; }, // Password required only if not Apple user
         minlength: 6,
         select: false // Don't automatically return password field on queries
+    },
+    // Apple Sign-In fields
+    appleId: {
+        type: String,
+        unique: true,
+        sparse: true, // Allows multiple null/undefined values but unique if set
+        index: true,
+    },
+    appleEmail: {
+        type: String,
+        lowercase: true,
+    },
+    authProvider: {
+        type: String,
+        enum: ['email', 'apple'],
+        default: 'email',
     },
     isGuest: {
         type: Boolean,
@@ -89,6 +105,73 @@ const UserSchema = new mongoose_1.Schema({
         default: null,
     },
     usagePeriodEnd: {
+        type: Date,
+    },
+    nextBillingDate: {
+        type: Date,
+        index: true, // Index for efficient queries in reminder service
+    },
+    lastRenewalReminderSent: {
+        type: Date,
+    },
+    // RevenueCat Fields
+    revenueCatUserId: {
+        type: String,
+        unique: true,
+        sparse: true,
+        index: true,
+    },
+    // Renewal Reminder History
+    renewalReminderHistory: [{
+            sentAt: {
+                type: Date,
+                required: true
+            },
+            daysBeforeRenewal: {
+                type: Number,
+                required: true
+            },
+            reminderType: {
+                type: String,
+                default: 'renewal'
+            }
+        }],
+    // Email Flow History
+    emailFlowHistory: {
+        type: Map,
+        of: {
+            type: Map,
+            of: {
+                sent: {
+                    type: Boolean,
+                    default: false
+                },
+                sentAt: {
+                    type: Date,
+                    default: Date.now
+                },
+                template: {
+                    type: String
+                }
+            }
+        }
+    },
+    // Usage Tracking Fields
+    usagePeriods: [{
+            start: {
+                type: Date,
+                required: true
+            },
+            end: {
+                type: Date,
+                required: true
+            },
+            messagesUsed: {
+                type: Number,
+                default: 0
+            }
+        }],
+    lastSubscriptionEmailSent: {
         type: Date,
     }
 }, {

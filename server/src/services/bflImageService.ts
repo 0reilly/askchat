@@ -11,7 +11,7 @@ if (!process.env.REPLICATE_API_TOKEN) {
 }
 
 const replicate = new Replicate();
-const MODEL_VERSION = "black-forest-labs/flux-dev"; // Define the model name/version
+const MODEL_VERSION = "black-forest-labs/flux-kontext-pro"; // Define the model name/version
 
 // Keep this helper function if needed elsewhere, 
 // but Replicate might handle image downloads if we pass URLs directly?
@@ -32,29 +32,25 @@ async function getImageAsBase64(url: string): Promise<string> {
     }
 }
 
-// Refactored function using Replicate client predictions
+// Refactored function using Replicate client predictions for Flux Kontext Pro
 // Accept full URI or null
-export const callBflFluxDev = async (prompt: string, imageUri?: string | null): Promise<string> => {
+export const callBflFluxKontextPro = async (prompt: string, imageUri?: string | null): Promise<string> => {
   console.log(`Submitting Replicate prediction task for ${MODEL_VERSION}. Prompt: "${prompt}", Image URI provided: ${!!imageUri}`);
 
-  // Construct the input object 
+  // Construct the input object for Flux Kontext Pro
   const input: any = {
-    prompt: prompt,
-    aspect_ratio: "1:1", 
-    megapixels: "1",      
-    num_inference_steps: 28,
-    guidance: 3.5,
-    output_format: "webp", 
-    go_fast: true,       
-    // ...
+    prompt: prompt, // pass user prompt verbatim
+    aspect_ratio: "match_input_image", // Use match_input_image for better compatibility
+    output_format: "png", // Default to PNG for better quality
+    safety_tolerance: 2, // Default safety tolerance
+    prompt_upsampling: false, // do not auto-rewrite the prompt
   };
 
   // Handle img2img case - Use URI directly
   if (imageUri) {
-    console.log('Adding image URI input and prompt_strength for img2img...');
+    console.log('Adding input_image for image editing...');
     // Pass the full data URI OR a public URL directly to Replicate
-    input.image = imageUri; 
-    input.prompt_strength = 0.85; 
+    input.input_image = imageUri; 
   }
 
   console.log('Replicate Input Payload:', JSON.stringify(input).substring(0, 200) + '...'); 
@@ -81,10 +77,16 @@ export const callBflFluxDev = async (prompt: string, imageUri?: string | null): 
 
     // Step 3: Check status and extract output URL
     if (prediction.status === "succeeded") {
+        console.log("Replicate prediction succeeded. Raw output:", JSON.stringify(prediction.output));
+        
         if (Array.isArray(prediction.output) && prediction.output.length > 0 && typeof prediction.output[0] === 'string') {
             const imageUrl = prediction.output[0];
             console.log("Image generated successfully (Replicate). URL:", imageUrl.substring(0, 50) + '...');
             return imageUrl;
+        } else if (typeof prediction.output === 'string') {
+            // Handle case where output is a direct string URL
+            console.log("Image generated successfully (Replicate). Direct URL:", prediction.output.substring(0, 50) + '...');
+            return prediction.output;
         } else {
             console.error("Replicate prediction succeeded, but output format was unexpected:", prediction.output);
             throw new Error("Image generation succeeded, but failed to get URL from Replicate output.");
@@ -103,6 +105,9 @@ export const callBflFluxDev = async (prompt: string, imageUri?: string | null): 
     throw new Error(`Image generation failed (Replicate): ${error.message || 'Unknown error'}`);
   }
 };
+
+// Keep backward compatibility alias
+export const callBflFluxDev = callBflFluxKontextPro;
 
 // Remove previous BFL API interfaces and endpoint constants if no longer needed
 // interface BflSubmitResponse { ... }

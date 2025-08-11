@@ -15,6 +15,7 @@ const auth_1 = __importDefault(require("./routes/auth"));
 const ads_1 = __importDefault(require("./routes/ads"));
 const billing_1 = __importDefault(require("./routes/billing"));
 const agent_1 = __importDefault(require("./routes/agent"));
+const test_1 = __importDefault(require("./routes/test"));
 dotenv_1.default.config();
 const app = (0, express_1.default)();
 const PORT = process.env.PORT || 5001;
@@ -26,7 +27,9 @@ app.use((0, cors_1.default)({
         'http://localhost:5001', // API server (for development)
         'http://localhost:8081', // Expo dev server
         'http://192.168.1.41:8081', // Expo dev server on network
+        'http://192.168.1.44:8081', // Expo dev server on your machine
         'exp://192.168.1.41:8081', // Expo protocol
+        'exp://192.168.1.44:8081', // Expo protocol on your machine
         'exp://localhost:8081' // Expo protocol localhost
     ],
     credentials: true
@@ -53,6 +56,7 @@ app.use('/api/auth', auth_1.default);
 app.use('/api/ads', ads_1.default);
 app.use('/api/billing', billing_1.default);
 app.use('/api/agent', agent_1.default);
+app.use('/api/test', test_1.default);
 // Serve static files from the React app in production
 if (process.env.NODE_ENV === 'production') {
     app.use(express_1.default.static(path_1.default.join(__dirname, '..', '..', 'client', 'dist')));

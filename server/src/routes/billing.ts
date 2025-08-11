@@ -10,18 +10,13 @@ dotenv.config();
 
 const router = express.Router();
 
-// IMPORTANT: Move this to an environment variable like STRIPE_SECRET_KEY
-const STRIPE_SECRET_KEY_FROM_USER = 'sk_test_51RLCeUPOByW202nKXXKVrxP22ZaKxhBdQ6PG94rrqDP7V0ZhKEKQZa61FiBAEDZP4leNGQ6GZGKWKmu65wIoKoI3009mPIPtbP';
-
-if (STRIPE_SECRET_KEY_FROM_USER === 'sk_test_51RLCeUPOByW202nKXXKVrxP22ZaKxhBdQ6PG94rrqDP7V0ZhKEKQZa61FiBAEDZP4leNGQ6GZGKWKmu65wIoKoI3009mPIPtbP') {
-    console.warn("**************************************************************************************");
-    console.warn("WARNING: Using a hardcoded Stripe secret key. Please move this to an environment variable.");
-    console.warn("**************************************************************************************");
+// Enforce Stripe secret via environment
+const stripeSecret = process.env.STRIPE_SECRET_KEY || '';
+if (!stripeSecret) {
+  console.error('[Billing] STRIPE_SECRET_KEY is not set. Set it in your production environment.');
 }
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '', {
-    typescript: true,
-});
+const stripe = new Stripe(stripeSecret, { typescript: true });
 
 // Placeholder URLs - replace with your actual frontend routes
 const YOUR_DOMAIN = process.env.FRONTEND_URL || 'http://localhost'; // Ensure this is set in your .env
@@ -421,9 +416,9 @@ router.post('/create-advertiser-checkout-session', protect, requireAuth, async (
 
 // Define the new Stripe Price IDs
 const PREMIUM_PRICE_IDS = {
-  weekly: 'price_1RXCunPOByW202nKjtPnJceG', // Default
-  monthly: 'price_1RXCtvPOByW202nK91KUz1us',
-  yearly: 'price_1RXCunPOByW202nKZaYRGq89',
+  weekly: 'price_RXCunPOByW202nKjtPnJceG', // Default
+  monthly: 'price_RXCtvPOByW202nK91KUz1us',
+  yearly: 'price_RXCunPOByW202nKZaYRGq89',
 };
 
 /**
@@ -461,7 +456,7 @@ router.post('/create-premium-checkout-session', protect, requireAuth, async (req
             console.log(`[Billing] Found existing Stripe customer ${stripeCustomerId} for user ${user._id}`);
         }
 
-        const frontendUrl = process.env.FRONTEND_URL || 'http://localhost';
+        const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
 
         // 2. Create a Stripe Checkout Session
         const session = await stripe.checkout.sessions.create({
@@ -790,6 +785,59 @@ router.post('/refresh-subscription', protect, requireAuth, async (req, res) => {
         }
     } catch (error: any) {
         console.error('[Billing API] Error refreshing subscription status:', error);
+        res.status(500).json({ success: false, error: 'Server error: ' + error.message });
+    }
+});
+
+/**
+ * Sync mobile subscription from RevenueCat
+ * POST /api/billing/sync-mobile-subscription
+ */
+router.post('/sync-mobile-subscription', protect, requireAuth, async (req, res) => {
+    const { userId, productId, expirationDate, willRenew, customerInfo } = req.body;
+    const user = req.user as IUser;
+
+    if (!userId || !productId) {
+        return res.status(400).json({ success: false, error: 'UserId and productId are required' });
+    }
+
+    // Verify the userId matches the authenticated user
+    if (userId !== user._id.toString()) {
+        return res.status(403).json({ success: false, error: 'Unauthorized: User ID mismatch' });
+    }
+
+    try {
+        console.log(`[Billing API] Syncing mobile subscription for user ${userId}, product: ${productId}`);
+
+        // Update user subscription status
+        user.subscriptionTier = 'premium';
+        user.subscriptionStatus = 'active';
+        
+        // Set expiration date if provided
+        if (expirationDate) {
+            user.usagePeriodEnd = new Date(expirationDate);
+        } else {
+            // Default to 30 days from now for lifetime purchases
+            user.usagePeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+        }
+
+        // Store RevenueCat customer info for future reference
+        if (customerInfo && customerInfo.originalAppUserId) {
+            user.revenueCatUserId = customerInfo.originalAppUserId;
+        }
+
+        await user.save();
+
+        console.log(`[Billing API] Mobile subscription synced successfully for user ${userId}`);
+        res.json({
+            success: true,
+            message: 'Mobile subscription synced successfully',
+            subscriptionStatus: user.subscriptionStatus,
+            subscriptionTier: user.subscriptionTier,
+            usagePeriodEnd: user.usagePeriodEnd
+        });
+    } catch (error: any) {
+        console.error('[Billing API] Error syncing mobile subscription:', error);
         res.status(500).json({ success: false, error: 'Server error: ' + error.message });
     }
 });

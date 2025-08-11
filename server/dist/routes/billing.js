@@ -740,4 +740,50 @@ router.post('/refresh-subscription', auth_1.protect, auth_1.requireAuth, (req, r
         res.status(500).json({ success: false, error: 'Server error: ' + error.message });
     }
 }));
+/**
+ * Sync mobile subscription from RevenueCat
+ * POST /api/billing/sync-mobile-subscription
+ */
+router.post('/sync-mobile-subscription', auth_1.protect, auth_1.requireAuth, (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    const { userId, productId, expirationDate, willRenew, customerInfo } = req.body;
+    const user = req.user;
+    if (!userId || !productId) {
+        return res.status(400).json({ success: false, error: 'UserId and productId are required' });
+    }
+    // Verify the userId matches the authenticated user
+    if (userId !== user._id.toString()) {
+        return res.status(403).json({ success: false, error: 'Unauthorized: User ID mismatch' });
+    }
+    try {
+        console.log(`[Billing API] Syncing mobile subscription for user ${userId}, product: ${productId}`);
+        // Update user subscription status
+        user.subscriptionTier = 'premium';
+        user.subscriptionStatus = 'active';
+        // Set expiration date if provided
+        if (expirationDate) {
+            user.usagePeriodEnd = new Date(expirationDate);
+        }
+        else {
+            // Default to 30 days from now for lifetime purchases
+            user.usagePeriodEnd = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+        }
+        // Store RevenueCat customer info for future reference
+        if (customerInfo && customerInfo.originalAppUserId) {
+            user.revenueCatUserId = customerInfo.originalAppUserId;
+        }
+        yield user.save();
+        console.log(`[Billing API] Mobile subscription synced successfully for user ${userId}`);
+        res.json({
+            success: true,
+            message: 'Mobile subscription synced successfully',
+            subscriptionStatus: user.subscriptionStatus,
+            subscriptionTier: user.subscriptionTier,
+            usagePeriodEnd: user.usagePeriodEnd
+        });
+    }
+    catch (error) {
+        console.error('[Billing API] Error syncing mobile subscription:', error);
+        res.status(500).json({ success: false, error: 'Server error: ' + error.message });
+    }
+}));
 exports.default = router;

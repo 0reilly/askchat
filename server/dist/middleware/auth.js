@@ -15,11 +15,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.requireAuth = exports.protect = void 0;
 const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
 const User_1 = __importDefault(require("../models/User"));
-const JWT_SECRET = process.env.JWT_SECRET;
-if (!JWT_SECRET) {
-    console.error("FATAL ERROR: JWT_SECRET environment variable is not set for auth middleware.");
-    process.exit(1);
-}
+const getJwtSecret = () => {
+    const JWT_SECRET = process.env.JWT_SECRET;
+    if (!JWT_SECRET) {
+        console.error("FATAL ERROR: JWT_SECRET environment variable is not set for auth middleware.");
+        process.exit(1);
+    }
+    return JWT_SECRET;
+};
 const protect = (req, res, next) => __awaiter(void 0, void 0, void 0, function* () {
     let token;
     let tokenSource = 'none';
@@ -44,7 +47,7 @@ const protect = (req, res, next) => __awaiter(void 0, void 0, void 0, function* 
     try {
         // Verify token
         console.log(`[Auth Protect - ${req.method} ${req.path}] Verifying token from ${tokenSource}...`);
-        const decoded = jsonwebtoken_1.default.verify(token, JWT_SECRET);
+        const decoded = jsonwebtoken_1.default.verify(token, getJwtSecret());
         console.log(`[Auth Protect - ${req.method} ${req.path}] Token decoded. User ID: ${decoded.id}`);
         // Find user by ID 
         console.log(`[Auth Protect - ${req.method} ${req.path}] Finding user by ID: ${decoded.id}...`);

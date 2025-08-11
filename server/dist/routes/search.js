@@ -14,6 +14,10 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const puppeteer_1 = __importDefault(require("puppeteer"));
+const axios_1 = __importDefault(require("axios"));
+const dotenv_1 = __importDefault(require("dotenv"));
+dotenv_1.default.config();
+const SERPER_API_KEY = process.env.SERPER_API_KEY;
 const router = express_1.default.Router();
 // Simple cache to avoid hitting search engine too often during testing
 const searchCache = new Map();
@@ -21,6 +25,58 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 function performSearch(query) {
     return __awaiter(this, void 0, void 0, function* () {
         console.log(`Performing web search for: "${query}"`);
+        // Use Serper API if available, otherwise fall back to DuckDuckGo scraping
+        if (SERPER_API_KEY) {
+            console.log(`[Search Route] Using Serper API for search`);
+            return yield performSerperSearch(query);
+        }
+        else {
+            console.log(`[Search Route] SERPER_API_KEY not configured, falling back to DuckDuckGo scraping`);
+            return yield performDuckDuckGoSearch(query);
+        }
+    });
+}
+// --- Serper API Search Function ---
+function performSerperSearch(query) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a;
+        try {
+            const response = yield axios_1.default.post('https://google.serper.dev/search', {
+                q: query,
+                num: 10, // Get 10 results
+                gl: 'us', // Country: United States
+                hl: 'en' // Language: English
+            }, {
+                headers: {
+                    'X-API-KEY': SERPER_API_KEY,
+                    'Content-Type': 'application/json'
+                },
+                timeout: 10000 // 10 second timeout
+            });
+            if (response.status !== 200) {
+                throw new Error(`Serper API returned status ${response.status}`);
+            }
+            const data = response.data;
+            console.log(`[Serper Search] Received ${((_a = data.organic) === null || _a === void 0 ? void 0 : _a.length) || 0} organic results`);
+            if (!data.organic || data.organic.length === 0) {
+                return [];
+            }
+            // Convert Serper results to our format
+            return data.organic.slice(0, 10).map((result) => ({
+                title: result.title || '',
+                snippet: result.snippet || '',
+                link: result.link || ''
+            })).filter((result) => result.title && result.snippet && result.link);
+        }
+        catch (error) {
+            console.error(`[Serper Search] Error:`, error.message);
+            return []; // Return empty array on error
+        }
+    });
+}
+// --- DuckDuckGo Search Function (Fallback) ---
+function performDuckDuckGoSearch(query) {
+    return __awaiter(this, void 0, void 0, function* () {
         let browser = null;
         try {
             // Launch Puppeteer

@@ -1559,13 +1559,9 @@ CRITICAL: UI/FRONTEND TESTING REQUIREMENTS:
 - ALWAYS check that the application responds on the expected port (3000 for React, 8080 for Vue, etc.)
 - If build failures occur, ALWAYS fix the issues and rebuild rather than accepting a broken state
 - ALWAYS verify that all navigation, buttons, forms, and core functionality work as expected
-- For full-stack applications, test BOTH frontend and backend endpoints separately"""
+- For full-stack applications, test BOTH frontend and backend endpoints separately
 
-        self.conversation_history = [
-            {
-                "role": "system",
-                "content": system_content + """
-
+      
 CRITICAL: When creating multiple files for a project, ALWAYS use write_multiple_files() to batch create them efficiently. Plan the complete file structure in your reasoning, then create all related files in a single batch operation. NEVER use create_file() for multiple files - this is inefficient and goes against best practices.
 
 CRITICAL: When creating multiple files for a project, ALWAYS use write_multiple_files() to batch create them efficiently. Plan the complete file structure in your reasoning, then create all related files in a single batch operation. NEVER use create_file() for multiple files - this is inefficient and goes against best practices.

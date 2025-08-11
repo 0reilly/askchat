@@ -7,11 +7,13 @@ import { protect, requireAuth } from '../middleware/auth';
 import { randomUUID } from 'crypto';
 import dotenv from 'dotenv';
 import { describeImageWithClaude } from '../services/visionService';
-import { callBflFluxDev } from '../services/bflImageService';
+import { processDocument, formatDocumentForChat } from '../services/documentService';
+import { callBflFluxKontextPro } from '../services/bflImageService';
+import { agentService } from '../services/agentService';
+import { usageService } from '../services/usageService';
 // Ad service removed for hard paywall model
 
 import axios from 'axios';
-import pdfParse from 'pdf-parse';
 import { Buffer } from 'buffer';
 import puppeteer, { Page, Browser } from 'puppeteer';
 
@@ -22,12 +24,117 @@ const router = express.Router();
 // --- Configuration ---
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+const SERPER_API_KEY = process.env.SERPER_API_KEY;
 const MODEL_NAME = "deepseek/deepseek-chat-v3-0324";
 
 // Initialize Anthropic client
 const anthropic = new Anthropic({
   apiKey: ANTHROPIC_API_KEY,
 });
+
+// Helper: Get base description for image editing workflow
+async function getBaseImageDescription(imageUri: string, isGeneratedImage: boolean, originalPrompt?: string): Promise<string> {
+  console.log(`[Image Description] Getting base description for ${isGeneratedImage ? 'generated' : 'uploaded'} image`);
+  
+  if (isGeneratedImage && originalPrompt) {
+    // For generated images, use the original prompt that was sent to the API
+    console.log(`[Image Description] Using original prompt: "${originalPrompt}"`);
+    return originalPrompt;
+  } else {
+    // For uploaded images, use Claude to get a detailed description
+    console.log(`[Image Description] Using Claude vision to describe uploaded image`);
+    try {
+      const description = await describeImageWithClaude(imageUri, "describe in extreme detail all portions of the image");
+      console.log(`[Image Description] Claude description: ${description.substring(0, 100)}...`);
+      return description;
+    } catch (error) {
+      console.error('[Image Description] Error getting Claude description:', error);
+      throw new Error('Failed to get image description for editing');
+    }
+  }
+}
+
+// Helper: Build a single updated prompt for img2img using base description + user request
+async function buildUpdatedImagePrompt(baseDescription: string, userRequestPrompt: string): Promise<string> {
+  console.log(`[Image Prompt] buildUpdatedImagePrompt called with:`);
+  console.log(`[Image Prompt] baseDescription: "${baseDescription.substring(0, 100)}..."`);
+  console.log(`[Image Prompt] userRequestPrompt: "${userRequestPrompt}"`);
+  
+  const base = (baseDescription || '').trim();
+  const request = (userRequestPrompt || '').trim();
+  
+  if (!base) {
+    console.log(`[Image Prompt] No base description, returning user request: "${request}"`);
+    return request;
+  }
+  if (!request) {
+    console.log(`[Image Prompt] No user request, returning base description: "${base}"`);
+    return base;
+  }
+
+  try {
+    // Use DeepSeek to intelligently update the description with user's request
+    const openai = new OpenAI({
+      apiKey: process.env.DEEPSEEK_API_KEY,
+      baseURL: 'https://api.deepseek.com',
+    });
+
+    const response = await openai.chat.completions.create({
+      model: 'deepseek-chat',
+      messages: [
+        {
+          role: 'system',
+          content: `You are an expert at creating image generation prompts. Your task is to take a detailed image description and a user's modification request, then create a new txt2img prompt that incorporates the user's changes while maintaining the coherence and detail of the original.
+
+IMPORTANT GUIDELINES:
+1. Preserve the core scene, style, and composition from the original description
+2. Integrate the user's requested changes naturally into the scene
+3. Maintain descriptive detail and visual clarity appropriate for image generation
+4. Keep the same artistic style and quality level
+5. If the user requests contradictory changes, prioritize their new request
+6. Output ONLY the final combined prompt suitable for txt2img, no explanations
+7. Convert descriptive language into prompt-style language optimized for image generation
+
+Examples:
+- Description: "A serene mountain landscape at sunset with golden clouds reflecting on a calm lake"
+- User request: "add rain to the scene" 
+- Output: "A dramatic mountain landscape at sunset with golden storm clouds and gentle rain falling over a calm lake, creating a misty atmospheric effect, moody lighting"
+
+- Description: "A red sports car parked in front of a modern glass building with clean architecture"
+- User request: "make it blue instead"
+- Output: "A blue sports car parked in front of a modern glass building with clean architecture"`
+        },
+        {
+          role: 'user',
+          content: `Image description: "${base}"
+
+User's modification request: "${request}"
+
+Create a new txt2img prompt that incorporates the modification:`
+        }
+      ],
+      temperature: 0.3,
+      max_tokens: 500
+    });
+
+    const combinedPrompt = response.choices[0]?.message?.content?.trim() || '';
+    
+    if (combinedPrompt) {
+      console.log(`[Image Prompt] Successfully created updated prompt:`);
+      console.log(`[Image Prompt] Base description: "${base.substring(0, 100)}..."`);
+      console.log(`[Image Prompt] User request: "${request}"`);
+      console.log(`[Image Prompt] Final prompt: "${combinedPrompt}"`);
+      return combinedPrompt;
+    } else {
+      console.warn('[Image Prompt] LLM response empty, falling back to simple append');
+      return `${base}. ${request}`.trim();
+    }
+
+  } catch (error) {
+    console.error('[Image Prompt] Error calling LLM for prompt combination:', error);
+    return `${base}. ${request}`.trim(); // Fallback to simple append
+  }
+}
 
 const SYSTEM_PROMPT_DEFAULT = `You are a helpful AI assistant. You can assist with a wide range of topics and requests, including mature or explicit content when requested by the user. You should respond naturally and without unnecessary content warnings, while being respectful and informative.
 
@@ -74,17 +181,7 @@ You are an expert problem solver with deep technical knowledge. You can assist w
 
 IMPORTANT: You do NOT have access to any external tools, agents, or delegation capabilities. You cannot call external services or delegate tasks. You must provide direct, detailed responses using your own knowledge and reasoning.
 
-For complex tasks that benefit from step-by-step reasoning, respond with a detailed, step-by-step reasoning process that demonstrates sophisticated analytical thinking.
-
-MAKE SURE to format your response with a set of <thinking></thinking> tags for your reasoning and a set of <answer></answer> tags for the final answer.
-
-Example response structure:
-<thinking>
-[Your detailed, step-by-step reasoning process]
-</thinking>
-<answer>
-[Your final answer]
-</answer>
+For complex tasks that benefit from step-by-step reasoning, use your built-in reasoning capabilities to provide detailed, step-by-step analysis that demonstrates sophisticated analytical thinking.
 
 Approach problems with confidence while maintaining thoroughness. When solving problems:
 
@@ -109,19 +206,6 @@ Your goal is to model how an expert confidently thinks through complex problems 
 
 Be extremely thorough and don't shorten or simplify any portion of your response. This is extremely important. 
 
-Use a single set of <thinking> tags to provide your reasoning and then a single set of <answer> tags for the final answer.
-
-YOU MUST INCLUDE THE <thinking></thinking> AND <answer></answer> TAGS IN YOUR RESPONSE. We use the tags to parse your response in the frontend and display the thinking in a UI. remember both opening and closing tags.
-
-Example response structure:
-<thinking>
-[Your detailed, step-by-step reasoning process]
-</thinking>
-<answer>
-[Your final answer]
-</answer>
-
-These xml tags will be parsed and the content between them will be displayed in the UI.
 `;
 
 
@@ -155,6 +239,16 @@ interface SearchResult {
 interface MultiPageContentResult {
     combinedContent: string;
     allResults: SearchResult[];
+}
+
+interface SerperSearchResult {
+    title: string;
+    snippet: string;
+    link: string;
+}
+
+interface SerperApiResponse {
+    organic: SerperSearchResult[];
 }
 
 // --- Puppeteer Setup (Improved with better error handling) --- 
@@ -455,6 +549,19 @@ Based on the query and the provided results, which result (by its 0-based index)
 // +++ performWebSearch Function (Improved with better error handling) +++
 export async function performWebSearch(originalUserQuery: string, query: string): Promise<FirstPagePlusSnippetsResult | string> {
     console.log(`[Web Search] Original Query: "${originalUserQuery}", Search Query: "${query}"`);
+    
+    // Use Serper API if available, otherwise fall back to DuckDuckGo scraping
+    if (SERPER_API_KEY) {
+        console.log(`[Web Search] Using Serper API for search`);
+        return await performSerperWebSearch(query);
+    } else {
+        console.log(`[Web Search] SERPER_API_KEY not configured, falling back to DuckDuckGo scraping`);
+        return await performDuckDuckGoWebSearch(query);
+    }
+}
+
+// --- DuckDuckGo Web Search Function (Fallback) ---
+async function performDuckDuckGoWebSearch(query: string): Promise<FirstPagePlusSnippetsResult | string> {
     let ddgPage: Page | null = null;
     let browser: Browser | null = null;
 
@@ -596,6 +703,74 @@ const webSearchTool: OpenAI.Chat.Completions.ChatCompletionTool = {
     }
   }
 };
+
+// --- Serper API Web Search Function ---
+async function performSerperWebSearch(query: string): Promise<FirstPagePlusSnippetsResult | string> {
+  try {
+    console.log(`[Serper Web Search] Starting search for: ${query}`);
+    
+    if (!SERPER_API_KEY) {
+      throw new Error('SERPER_API_KEY is not configured');
+    }
+
+    const response = await axios.post('https://google.serper.dev/search', {
+      q: query,
+      num: 10, // Get 10 results
+      gl: 'us', // Country: United States
+      hl: 'en'  // Language: English
+    }, {
+      headers: {
+        'X-API-KEY': SERPER_API_KEY,
+        'Content-Type': 'application/json'
+      },
+      timeout: 10000 // 10 second timeout
+    });
+
+    if (response.status !== 200) {
+      throw new Error(`Serper API returned status ${response.status}`);
+    }
+
+    const data = response.data as SerperApiResponse;
+    console.log(`[Serper Web Search] Received ${data.organic?.length || 0} organic results`);
+
+    if (!data.organic || data.organic.length === 0) {
+      return { firstPageContent: "No search results found.", allResults: [] };
+    }
+
+    // Convert Serper results to our SearchResult format
+    const searchResults: SearchResult[] = data.organic.slice(0, 10).map((result: SerperSearchResult) => ({
+      title: result.title || '',
+      snippet: result.snippet || '',
+      url: result.link || ''
+    })).filter((result: SearchResult) => result.title && result.snippet && result.url);
+
+    // Get content from top 2 results
+    const topResults = searchResults.slice(0, 2);
+    let combinedContent = '';
+
+    for (const result of topResults) {
+      try {
+        const pageContent = await fetchPageContent(result.url, await getBrowserInstance());
+        if (pageContent) {
+          combinedContent += `Source: ${result.title} (${result.url})\n\n${pageContent}\n\n---\n\n`;
+        }
+      } catch (error) {
+        console.warn(`[Serper Web Search] Failed to fetch content from ${result.url}:`, error);
+        // Add snippet as fallback
+        combinedContent += `Source: ${result.title} (${result.url})\n\n${result.snippet}\n\n---\n\n`;
+      }
+    }
+
+    return { 
+      firstPageContent: combinedContent || "Could not retrieve detailed content from search results.", 
+      allResults: searchResults 
+    };
+
+  } catch (error: any) {
+    console.error(`[Serper Web Search] Error:`, error.message);
+    return `Error performing web search: ${error.message}`;
+  }
+}
 
 // --- Anthropic Web Search Function ---
 async function performAnthropicWebSearch(query: string, userMessage: string): Promise<{ content: string; sources: string[] }> {
@@ -1058,6 +1233,9 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
     console.log(`[/api/chat/stream] User: ${userId || 'Anonymous'}, Conv: ${conversationId}`);
     console.log(`[/api/chat/stream] Tool: ${selectedTool}, Regen: ${isRegeneration}, OriginalMsgID: ${originalMessageId}`);
     console.log(`[/api/chat/stream] Image: ${!!base64ImageDataUri}, PrevImage: ${!!previousImageUrl}, Document: ${!!documentName}`);
+    if (previousImageUrl) {
+        console.log(`[/api/chat/stream] previousImageUrl provided: ${previousImageUrl.substring(0, 100)}...`);
+    }
     console.log(`[/api/chat/stream] Messages count: ${messages.length}`);
 
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -1067,7 +1245,16 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
         return res.status(400).json({ message: "Invalid request: conversationId is required for logged-in users." });
     }
 
-
+            // Check usage limits for free users
+        if (userId) {
+            const usageCheck = await usageService.canUserSendMessage(userId.toString());
+            if (!usageCheck.canSend) {
+                return res.status(429).json({ 
+                    message: usageCheck.reason || "Message limit reached",
+                    usageInfo: usageCheck.usageInfo
+                });
+            }
+        }
 
     // Create AbortController for this request
     const abortController = new AbortController();
@@ -1089,7 +1276,7 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
         const latestUserMessageIndex = messagesForLlm.length - 1;
 
     let baseImageUriForCurrentRequest = base64ImageDataUri;
-    console.log(`[Stream] baseImageUriForCurrentRequest set to: ${baseImageUriForCurrentRequest ? baseImageUriForCurrentRequest.substring(0, 50) + '...' : 'null'}`);
+    console.log(`[Stream] baseImageUriForCurrentRequest set to: ${baseImageUriForCurrentRequest ? (baseImageUriForCurrentRequest.startsWith('data:') ? '[DATA_URI]' : baseImageUriForCurrentRequest.substring(0, 50) + '...') : 'null'}`);
         let claudeDescription: string | null = null; 
     let sourceResultsForResponse: SearchResult[] = []; // Initialize for this request
         let docContext = "";
@@ -1099,11 +1286,13 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
     (global as any)[`streamImageResult_${conversationId}`] = null;
 
     try {
-        // --- Image Description (same as non-streaming) ---
+        // --- Image Description with User Context ---
         if (baseImageUriForCurrentRequest && !isRegeneration) {
             console.log("[Stream] Analyzing attached image with Claude...");
             try {
-                                 claudeDescription = await describeImageWithClaude(baseImageUriForCurrentRequest);
+                // Get the user's message to provide context for image analysis
+                const userMessage = messages.find(m => m.role === 'user')?.content || '';
+                claudeDescription = await describeImageWithClaude(baseImageUriForCurrentRequest, userMessage);
                 console.log(`[Stream] Claude image description: ${claudeDescription?.substring(0, 100)}...`);
             } catch (imageError: any) {
                 console.error("[Stream] Error analyzing image:", imageError);
@@ -1111,35 +1300,18 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             }
         }
 
-                 // --- Document Processing (same as non-streaming) ---
-         if (documentContent && documentName && !isRegeneration) {
-             console.log(`[Stream] Processing document: ${documentName}`);
-             let base64ToParse: string | null = null;
-             let parsingMethod = "";
-             let isPotentialPdf = false;
-
-             if (typeof documentContent === 'string') {
-                 if (documentContent.startsWith('data:application/pdf;base64,')) {
-                     base64ToParse = documentContent.substring('data:application/pdf;base64,'.length);
-                    parsingMethod = "Data URI"; isPotentialPdf = true;
-                 } else if (documentName && documentName.toLowerCase().endsWith('.pdf')) {
-                    base64ToParse = documentContent; parsingMethod = "Assumed Raw Base64"; isPotentialPdf = true;
-                 } else {
-                    docContext = `\\n\\n[Document "${documentName}" content]:\\n${documentContent}\\n[End of document]\\n\\n`;
-                 }
-                 if (isPotentialPdf && base64ToParse !== null) {
-                     try {
-                         const pdfBuffer = Buffer.from(base64ToParse, 'base64');
-                         const pdfData = await pdfParse(pdfBuffer);
-                         docContext = pdfData.text ? `\\n\\n[Document "${documentName}" content]:\\n${pdfData.text.trim()}\\n[End of document]\\n\\n` : `\\n\\n[Document "${documentName}" - PDF Parsed but no text content extracted]\\n\\n`;
-                     } catch (pdfError: any) {
-                        docContext = `\\n\\n[PDF Parsing Failed for ${documentName}: ${pdfError.message}]\\n\\n`;
-                     }
-                 }
-             } else {
-                docContext = `\\n\\n[Document Processing Skipped for ${documentName}: Content was not in expected text format]\\n\\n`;
-             }
-         }
+        // --- Enhanced Document Processing ---
+        if (documentContent && documentName && !isRegeneration) {
+            console.log(`[Stream] Processing document: ${documentName}`);
+            try {
+                const documentResult = await processDocument(documentContent, documentName);
+                docContext = formatDocumentForChat(documentResult, documentName);
+                console.log(`[Stream] Document processed successfully. Type: ${documentResult.type}, Length: ${documentResult.text.length}`);
+            } catch (documentError: any) {
+                console.error("[Stream] Error processing document:", documentError);
+                docContext = `\n\n[Document Processing Error for "${documentName}": ${documentError.message}]\n\n`;
+            }
+        }
 
         // Add contexts to user message
         if ((claudeDescription || docContext) && latestUserMessageIndex !== -1) {
@@ -1197,9 +1369,13 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             toolChoiceForStreaming = "none";
             console.log("[Stream] Normal conversation mode - no tools");
         } else if (selectedTool === 'thinking') {
-            // No tools for thinking mode, just different system prompt
+            // Use DeepSeek R1 for thinking mode with reasoning_content streaming
             toolChoiceForStreaming = "none";
-            console.log("[Stream] Thinking mode - no tools");
+            console.log("[Stream] Thinking mode - using DeepSeek R1");
+        } else if (selectedTool === 'agent') {
+            // Agent mode - will be handled separately
+            toolChoiceForStreaming = "none";
+            console.log("[Stream] Agent mode - will use agent service");
         }
         
         console.log(`[Stream] Tools configured: ${toolsForStreaming.map(t => t.function.name).join(', ') || 'none'}`);
@@ -1211,9 +1387,82 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
         console.log(`[Stream] DEBUG - toolsConfigured: ${toolsForStreaming.map(t => t.function.name).join(', ')}`);
         console.log(`[Stream] DEBUG - originalUserPrompt: "${originalUserPrompt}"`);
 
-        // Use OpenRouter with proper tool calling
-        const stream = await openrouter.chat.completions.create({
-            model: MODEL_NAME,
+        // Use DeepSeek R1 for thinking mode, otherwise use OpenRouter
+        const modelToUse = selectedTool === 'thinking' ? 'deepseek-reasoner' : MODEL_NAME;
+        const clientToUse = selectedTool === 'thinking' ? new OpenAI({
+            apiKey: process.env.DEEPSEEK_API_KEY,
+            baseURL: 'https://api.deepseek.com/v1'
+        }) : openrouter;
+        
+        console.log(`[Stream] Using model: ${modelToUse} for tool: ${selectedTool}`);
+        
+        // Handle agent mode separately
+        if (selectedTool === 'agent') {
+            console.log("[Stream] Agent mode detected - using agent service");
+            
+            // Create a unique session ID for this conversation
+            const sessionId = conversationId || `conv_${userId}_${Date.now()}`;
+            
+            try {
+                // Use the agent service to process the message
+                const agentStream = agentService.processMessage(sessionId, originalUserPrompt, abortController.signal);
+                
+                for await (const chunk of agentStream) {
+                    // Check if request was aborted
+                    if (abortController.signal.aborted) {
+                        console.log(`[/api/chat/stream] Request was aborted, stopping agent stream`);
+                        return;
+                    }
+                    
+                    try {
+                        const parsedChunk = JSON.parse(chunk);
+                        
+                        // Handle different types of agent responses
+                        if (parsedChunk.reasoning) {
+                            // Reasoning content from agent
+                            console.log("[STREAM SENDING AGENT REASONING CHUNK]:", JSON.stringify(parsedChunk.reasoning));
+                            res.write(`data: ${JSON.stringify({ reasoning: parsedChunk.reasoning })}\n\n`);
+                            
+                            // Accumulate reasoning content for database
+                            if (parsedChunk.reasoning.content) {
+                                if (!(global as any)[`streamReasoningContent_${conversationId}`]) {
+                                    (global as any)[`streamReasoningContent_${conversationId}`] = '';
+                                }
+                                (global as any)[`streamReasoningContent_${conversationId}`] += parsedChunk.reasoning.content;
+                            }
+                        } else if (parsedChunk.content) {
+                            // Direct content from agent
+                            console.log("[STREAM SENDING AGENT CONTENT CHUNK]:", parsedChunk.content);
+                            res.write(`data: ${JSON.stringify({ content: parsedChunk.content })}\n\n`);
+                        }
+                        
+                        // Accumulate content for database
+                        if (parsedChunk.content) {
+                            finalAiMessageTextForDb += parsedChunk.content;
+                        }
+                        
+                    } catch (parseError) {
+                        // If it's not JSON, treat as direct content
+                        console.log("[Stream] Agent chunk (non-JSON):", chunk);
+                        res.write(`data: ${JSON.stringify({ content: chunk })}\n\n`);
+                        finalAiMessageTextForDb += chunk;
+                    }
+                }
+                
+                // Send end marker
+                res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+                return;
+                
+            } catch (agentError: any) {
+                console.error("[Stream] Agent service error:", agentError);
+                res.write(`data: ${JSON.stringify({ content: `❌ Agent Error: ${agentError.message}` })}\n\n`);
+                res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+                return;
+            }
+        }
+        
+        const stream = await clientToUse.chat.completions.create({
+            model: modelToUse,
             messages: messagesForLlm,
             tools: toolsForStreaming.length > 0 ? toolsForStreaming : undefined,
             tool_choice: toolsForStreaming.length > 0 ? toolChoiceForStreaming : undefined,
@@ -1233,6 +1482,19 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             }
             
             const delta = chunk.choices[0]?.delta;
+            
+            // Handle DeepSeek R1 reasoning_content streaming for thinking mode
+            if (selectedTool === 'thinking' && (delta as any)?.reasoning_content) {
+                const reasoningContent = (delta as any).reasoning_content;
+                console.log("[STREAM SENDING REASONING CHUNK]:", JSON.stringify({ reasoning: { content: reasoningContent, status: 'streaming' } }));
+                res.write(`data: ${JSON.stringify({ reasoning: { content: reasoningContent, status: 'streaming' } })}\n\n`);
+                
+                // Accumulate reasoning content for database
+                if (!(global as any)[`streamReasoningContent_${conversationId}`]) {
+                    (global as any)[`streamReasoningContent_${conversationId}`] = '';
+                }
+                (global as any)[`streamReasoningContent_${conversationId}`] += reasoningContent;
+            }
             
             // Stream content if we're not waiting for tool response
             if (delta?.content && delta.content.trim() !== '' && !isWaitingForToolResponse) {
@@ -1414,8 +1676,54 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                                     }
                                 }
                                 
-                                // Call the BFL API to generate or edit the image
-                                const imageUrl = await callBflFluxDev(imageToolCallInfo.prompt, imageToEdit);
+                                // Safety: if a previous image (from frontend) or current upload exists but LLM didn't mark as edit,
+                                // force img2img by supplying the image to the model.
+                                if (!imageToEdit && (previousImageUrl || baseImageUriForCurrentRequest)) {
+                                    imageToEdit = previousImageUrl || baseImageUriForCurrentRequest;
+                                    console.log("[Image Generation] Forcing img2img using provided image despite non-edit request");
+                                }
+                                
+                                // Call the Flux Kontext Pro API to generate or edit the image
+                                
+                                // If editing, get base description and create enhanced prompt
+                                let finalGenPrompt = imageToolCallInfo.prompt;
+                                if (imageToEdit) {
+                                    try {
+                                        let baseDescription = '';
+                                        let isGeneratedImage = false;
+                                        
+                                        // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                        const chatForPrompt = await ChatModel.findOne({ conversationId }).lean();
+                                        if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                            for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                const m = chatForPrompt.messages[i];
+                                                if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                    console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                    baseDescription = await getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                    isGeneratedImage = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        
+                                        // If not found as generated image, treat as uploaded image
+                                        if (!isGeneratedImage) {
+                                            console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                            baseDescription = await getBaseImageDescription(imageToEdit, false);
+                                        }
+                                        
+                                        // Create enhanced prompt using base description + user request
+                                        finalGenPrompt = await buildUpdatedImagePrompt(baseDescription, imageToolCallInfo.prompt);
+                                        
+                                    } catch (e) {
+                                        console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                        // Fallback to original user prompt
+                                        finalGenPrompt = imageToolCallInfo.prompt;
+                                    }
+                                }
+                                console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                
+                                const imageUrl = await callBflFluxKontextPro(finalGenPrompt, imageToEdit);
                                 const imageGenResponseText = imageToEdit ? 
                                     `I've edited the image based on your request: "${imageToolCallInfo.prompt}".` :
                                     `I've generated an image based on your prompt: "${imageToolCallInfo.prompt}".`;
@@ -1618,8 +1926,54 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                                         }
                                     }
                                     
-                                    // Call the BFL API to generate or edit the image
-                                    const imageUrl = await callBflFluxDev(imageToolCallInfo.prompt, imageToEdit);
+                                    // Safety: if a previous image (from frontend) or current upload exists but LLM didn't mark as edit,
+                                    // force img2img by supplying the image to the model.
+                                    if (!imageToEdit && (previousImageUrl || baseImageUriForCurrentRequest)) {
+                                        imageToEdit = previousImageUrl || baseImageUriForCurrentRequest;
+                                        console.log("[Image Generation] Forcing img2img using provided image despite non-edit request");
+                                    }
+
+                                    // Call the Flux Kontext Pro API to generate or edit the image
+                                    
+                                    // If editing, get base description and create enhanced prompt
+                                    let finalGenPrompt = imageToolCallInfo.prompt;
+                                    if (imageToEdit) {
+                                        try {
+                                            let baseDescription = '';
+                                            let isGeneratedImage = false;
+                                            
+                                            // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                            const chatForPrompt = await ChatModel.findOne({ conversationId }).lean();
+                                            if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                                for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                    const m = chatForPrompt.messages[i];
+                                                    if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                        console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                        baseDescription = await getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                        isGeneratedImage = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            
+                                            // If not found as generated image, treat as uploaded image
+                                            if (!isGeneratedImage) {
+                                                console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                                baseDescription = await getBaseImageDescription(imageToEdit, false);
+                                            }
+                                            
+                                            // Create enhanced prompt using base description + user request
+                                            finalGenPrompt = await buildUpdatedImagePrompt(baseDescription, imageToolCallInfo.prompt);
+                                            
+                                        } catch (e) {
+                                            console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                            // Fallback to original user prompt
+                                            finalGenPrompt = imageToolCallInfo.prompt;
+                                        }
+                                    }
+                                    console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                    
+                                    const imageUrl = await callBflFluxKontextPro(finalGenPrompt, imageToEdit);
                                     const imageGenResponseText = imageToEdit ? 
                                         `I've edited the image based on your request: "${imageToolCallInfo.prompt}".` :
                                         `I've generated an image based on your prompt: "${imageToolCallInfo.prompt}".`;
@@ -1878,8 +2232,45 @@ Do not mention that you searched for information or that the information was scr
                                 }
                             }
                             
-                            // Call the BFL API directly
-                            const imageUrl = await callBflFluxDev(imagePrompt, imageToEdit);
+                                    // Call the BFL API directly; get base description and create enhanced prompt
+                                    let finalGenPrompt = imagePrompt;
+                                    if (imageToEdit) {
+                                        try {
+                                            let baseDescription = '';
+                                            let isGeneratedImage = false;
+                                            
+                                            // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                            const chatForPrompt = await ChatModel.findOne({ conversationId }).lean();
+                                            if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                                for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                    const m = chatForPrompt.messages[i];
+                                                    if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                        console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                        baseDescription = await getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                        isGeneratedImage = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            
+                                            // If not found as generated image, treat as uploaded image
+                                            if (!isGeneratedImage) {
+                                                console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                                baseDescription = await getBaseImageDescription(imageToEdit, false);
+                                            }
+                                            
+                                            // Create enhanced prompt using base description + user request
+                                            finalGenPrompt = await buildUpdatedImagePrompt(baseDescription, imagePrompt);
+                                            
+                                        } catch (e) {
+                                            console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                            // Fallback to original user prompt
+                                            finalGenPrompt = imagePrompt;
+                                        }
+                                    }
+                                    console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                    
+                                    const imageUrl = await callBflFluxKontextPro(finalGenPrompt, imageToEdit);
                             const imageGenResponseText = imageToEdit ? 
                                 `I've edited the image based on your request: "${imagePrompt}".` :
                                 `I've generated an image based on your prompt: "${imagePrompt}".`;
@@ -1961,64 +2352,73 @@ Do not mention that you searched for information or that the information was scr
                 // Ad logic removed for hard paywall model
 
         // Save to DB
-            if (userId && conversationId) {
-                try {
+        if (userId && conversationId) {
+            try {
                 console.log(`[Stream - Save] User: ${userId}, Conv: ${conversationId}, Regen: ${isRegeneration}`);
-                    const aiMessageId = randomUUID();
+                const aiMessageId = randomUUID();
                 const userMessageToSave: Partial<IMessage> = {
-                        id: isRegeneration && originalMessageId ? originalMessageId : randomUUID(),
+                    id: isRegeneration && originalMessageId ? originalMessageId : randomUUID(),
                     text: originalUserPrompt, isUser: true, timestamp: new Date(),
-                        attachedImageUri: baseImageUriForCurrentRequest,
-                        attachedDocumentName: documentName,
-                    };
+                    attachedImageUri: baseImageUriForCurrentRequest,
+                    attachedDocumentName: documentName,
+                };
+                const reasoningContentFromGlobal = (global as any)[`streamReasoningContent_${conversationId}`] || null;
+                
                 const aiMessageToSave: Partial<IMessage> = {
-                        id: aiMessageId,
+                    id: aiMessageId,
                     text: finalAiMessageTextForDb || (finalAiImageForDb ? "I've generated an image for you." : "No content"),
                     isUser: false, 
                     timestamp: new Date(), 
                     imageUrl: finalAiImageForDb, 
                     imagePrompt: finalAiImagePromptForDb,
                     sources: finalAiSourcesForDb,
-                    reasoningContent: (global as any)[`streamReasoningContent_${conversationId}`] || null,
+                    reasoningContent: reasoningContentFromGlobal,
                     attachedImageUri: null, 
                     attachedDocumentName: null,
-                    };
+                };
 
-                    const findQuery = { userId, conversationId };
-                                            if (isRegeneration && originalMessageId) {
-                            console.log(`[Stream - Regeneration] Looking for originalMessageId: ${originalMessageId}`);
-                            const chat = await ChatModel.findOne(findQuery);
-                            if (chat) {
-                                console.log(`[Stream - Regeneration] Found chat with ${chat.messages.length} messages`);
-                                console.log(`[Stream - Regeneration] Message IDs in chat:`, chat.messages.map(m => ({ id: m.id, isUser: m.isUser, text: m.text.substring(0, 30) + '...' })));
-                                
-                                const originalUserMessageIndex = chat.messages.findIndex(m => m.id === originalMessageId && m.isUser);
-                                console.log(`[Stream - Regeneration] Found originalUserMessageIndex: ${originalUserMessageIndex}`);
-                                
-                                if (originalUserMessageIndex !== -1) {
-                                const messagesBeforeEdit = chat.messages.slice(0, originalUserMessageIndex);
+                const findQuery = { userId, conversationId };
+                if (isRegeneration && originalMessageId) {
+                    console.log(`[Stream - Regeneration] Looking for originalMessageId: ${originalMessageId}`);
+                    const chat = await ChatModel.findOne(findQuery);
+                    if (chat) {
+                        console.log(`[Stream - Regeneration] Found chat with ${chat.messages.length} messages`);
+                        console.log(`[Stream - Regeneration] Message IDs in chat:`, chat.messages.map(m => ({ id: m.id, isUser: m.isUser, text: m.text.substring(0, 30) + '...' })));
+                        
+                        const originalUserMessageIndex = chat.messages.findIndex(m => m.id === originalMessageId && m.isUser);
+                        console.log(`[Stream - Regeneration] Found originalUserMessageIndex: ${originalUserMessageIndex}`);
+                        
+                        if (originalUserMessageIndex !== -1) {
+                            const messagesBeforeEdit = chat.messages.slice(0, originalUserMessageIndex);
                             const updatedMessages = [...messagesBeforeEdit, userMessageToSave as IMessage, aiMessageToSave as IMessage];
-                                    console.log(`[Stream - Regeneration] Updating with ${updatedMessages.length} messages (was ${chat.messages.length})`);
+                            console.log(`[Stream - Regeneration] Updating with ${updatedMessages.length} messages (was ${chat.messages.length})`);
                             await ChatModel.updateOne(findQuery, { $set: { messages: updatedMessages, updatedAt: new Date() } });
-                            } else {
-                                    console.warn(`[Stream - Regeneration] Could not find original message with ID ${originalMessageId}. Falling back to push.`);
+                        } else {
+                            console.warn(`[Stream - Regeneration] Could not find original message with ID ${originalMessageId}. Falling back to push.`);
                             await ChatModel.updateOne(findQuery, { $push: { messages: aiMessageToSave as IMessage }, $set: { updatedAt: new Date() } }); 
-                            }
-                            } else {
-                                console.warn(`[Stream - Regeneration] Could not find chat for regeneration.`);
                         }
                     } else {
-                        const existingChat = await ChatModel.findOne(findQuery);
-                        if (existingChat) {
-                        await ChatModel.updateOne(findQuery, { $push: { messages: { $each: [userMessageToSave as IMessage, aiMessageToSave as IMessage] } }, $set: { updatedAt: new Date() } });
-                        } else {
-                            await ChatModel.create({
-                            userId, conversationId, 
-                            title: originalUserPrompt.substring(0,50) + "...", 
-                            messages: [userMessageToSave as IMessage, aiMessageToSave as IMessage], 
-                            createdAt: new Date(), updatedAt: new Date()
-                        });
+                        console.warn(`[Stream - Regeneration] Could not find chat for regeneration.`);
                     }
+                } else {
+                    // Use findOneAndUpdate with upsert to handle both new and existing conversations
+                    await ChatModel.findOneAndUpdate(
+                        findQuery,
+                        { 
+                            $push: { messages: { $each: [userMessageToSave as IMessage, aiMessageToSave as IMessage] } }, 
+                            $set: { 
+                                updatedAt: new Date(),
+                                title: originalUserPrompt.substring(0,50) + "..." // Update title with first message
+                            },
+                            $setOnInsert: {
+                                createdAt: new Date()
+                            }
+                        },
+                        { 
+                            upsert: true, 
+                            new: true 
+                        }
+                    );
                 }
                 console.log(`[Stream] History saved for conversation ${conversationId}.`);
             } catch (dbError) {
@@ -2034,11 +2434,18 @@ Do not mention that you searched for information or that the information was scr
         try {
             res.write(`data: ${JSON.stringify({ error: error.message || "Unknown stream error" })}\n\n`);
             res.write(`data: ${JSON.stringify({ done: true })}\n\n`); // Ensure client knows stream ended
-        res.end();
+            res.end();
         } catch (writeError) {
             console.error("[Stream Error] Failed to write error to client:", writeError);
         }
     } finally {
+        // Record message usage for free users
+        if (userId) {
+            usageService.recordMessageSent(userId.toString()).catch(error => {
+                console.error('[Stream] Error recording message usage:', error);
+            });
+        }
+        
         // Clean up global context variables for this conversation
         delete (global as any)[`streamWebSearchSources_${conversationId}`];
         delete (global as any)[`streamImageResult_${conversationId}`];
@@ -2165,6 +2572,38 @@ Respond with only "true" if this question requires current information that woul
     }
 }
 
+// --- Create new conversation ---
+router.post('/conversations', protect, requireAuth, async (req, res) => {
+    const userId = req.user._id;
+    const conversationId = `conv_${userId}_${Date.now()}`;
+    
+    console.log(`Creating new conversation ${conversationId} for user ${userId}`);
+    
+    try {
+        // Create a new chat document
+        const newChat = new ChatModel({
+            userId: userId,
+            conversationId: conversationId,
+            title: 'New Conversation',
+            messages: [],
+        });
+        
+        await newChat.save();
+        
+        console.log(`Successfully created conversation ${conversationId} for user ${userId}`);
+        
+        // Return the conversation in the format expected by the frontend
+        res.json({
+            id: conversationId,
+            title: 'New Conversation',
+            messages: [],
+        });
+    } catch (error) {
+        console.error(`Error creating conversation for user ${userId}:`, error);
+        res.status(500).json({ error: 'Internal server error creating conversation' });
+    }
+});
+
 // --- Get chat history (Modified for Auth & Multiple Conversations) ---
 router.get('/history', protect, requireAuth, async (req, res) => {
     const userId = req.user._id;
@@ -2180,17 +2619,18 @@ router.get('/history', protect, requireAuth, async (req, res) => {
         const formattedConversations = userChats.map(chat => {
             // Map messages within each chat
             const formattedMessages = chat.messages.map((m, index) => ({
-                id: m.id || `${chat.conversationId}-${m.timestamp.getTime()}-${index}`, // Use stored ID or fallback
-                text: m.text,
-                isUser: m.isUser,
-                timestamp: m.timestamp,
-                imageUrl: m.imageUrl || null,
-                imagePrompt: m.imagePrompt || null,
-                sources: m.sources || null,
-                reasoningContent: m.reasoningContent || null,
-                attachedImageUri: m.attachedImageUri || null,
-                attachedDocumentName: m.attachedDocumentName || null,
-            }));
+                    id: m.id || `${chat.conversationId}-${m.timestamp.getTime()}-${index}`, // Use stored ID or fallback
+                    text: m.text,
+                    isUser: m.isUser,
+                    timestamp: m.timestamp,
+                    imageUrl: m.imageUrl || null,
+                    imagePrompt: m.imagePrompt || null,
+                    sources: m.sources || null,
+                    reasoningContent: m.reasoningContent || null,
+                    isReasoningStreaming: false, // Historical messages are not streaming
+                    attachedImageUri: m.attachedImageUri || null,
+                    attachedDocumentName: m.attachedDocumentName || null,
+                }));
             // Return the conversation object for the frontend
             return {
                 id: chat.conversationId, // Use conversationId as the ID for the frontend list
@@ -2232,6 +2672,19 @@ router.delete('/:conversationId', protect, requireAuth, async (req, res) => {
     } catch (error) {
         console.error(`Error deleting conversation ${conversationId} for user ${userId}:`, error);
         res.status(500).json({ error: 'Internal server error deleting conversation' });
+    }
+});
+
+// --- Get user usage information ---
+router.get('/usage', protect, requireAuth, async (req, res) => {
+    const userId = req.user._id;
+    
+    try {
+        const usageInfo = await usageService.getUserUsage(userId.toString());
+        res.json(usageInfo);
+    } catch (error) {
+        console.error(`Error fetching usage for user ${userId}:`, error);
+        res.status(500).json({ error: 'Internal server error fetching usage' });
     }
 });
 

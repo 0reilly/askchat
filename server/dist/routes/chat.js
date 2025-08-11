@@ -28,10 +28,12 @@ const auth_1 = require("../middleware/auth");
 const crypto_1 = require("crypto");
 const dotenv_1 = __importDefault(require("dotenv"));
 const visionService_1 = require("../services/visionService");
+const documentService_1 = require("../services/documentService");
 const bflImageService_1 = require("../services/bflImageService");
+const agentService_1 = require("../services/agentService");
+const usageService_1 = require("../services/usageService");
 // Ad service removed for hard paywall model
 const axios_1 = __importDefault(require("axios"));
-const pdf_parse_1 = __importDefault(require("pdf-parse"));
 const buffer_1 = require("buffer");
 const puppeteer_1 = __importDefault(require("puppeteer"));
 dotenv_1.default.config();
@@ -39,11 +41,115 @@ const router = express_1.default.Router();
 // --- Configuration ---
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+const SERPER_API_KEY = process.env.SERPER_API_KEY;
 const MODEL_NAME = "deepseek/deepseek-chat-v3-0324";
 // Initialize Anthropic client
 const anthropic = new sdk_1.Anthropic({
     apiKey: ANTHROPIC_API_KEY,
 });
+// Helper: Get base description for image editing workflow
+function getBaseImageDescription(imageUri, isGeneratedImage, originalPrompt) {
+    return __awaiter(this, void 0, void 0, function* () {
+        console.log(`[Image Description] Getting base description for ${isGeneratedImage ? 'generated' : 'uploaded'} image`);
+        if (isGeneratedImage && originalPrompt) {
+            // For generated images, use the original prompt that was sent to the API
+            console.log(`[Image Description] Using original prompt: "${originalPrompt}"`);
+            return originalPrompt;
+        }
+        else {
+            // For uploaded images, use Claude to get a detailed description
+            console.log(`[Image Description] Using Claude vision to describe uploaded image`);
+            try {
+                const description = yield (0, visionService_1.describeImageWithClaude)(imageUri, "describe in extreme detail all portions of the image");
+                console.log(`[Image Description] Claude description: ${description.substring(0, 100)}...`);
+                return description;
+            }
+            catch (error) {
+                console.error('[Image Description] Error getting Claude description:', error);
+                throw new Error('Failed to get image description for editing');
+            }
+        }
+    });
+}
+// Helper: Build a single updated prompt for img2img using base description + user request
+function buildUpdatedImagePrompt(baseDescription, userRequestPrompt) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a, _b, _c;
+        console.log(`[Image Prompt] buildUpdatedImagePrompt called with:`);
+        console.log(`[Image Prompt] baseDescription: "${baseDescription.substring(0, 100)}..."`);
+        console.log(`[Image Prompt] userRequestPrompt: "${userRequestPrompt}"`);
+        const base = (baseDescription || '').trim();
+        const request = (userRequestPrompt || '').trim();
+        if (!base) {
+            console.log(`[Image Prompt] No base description, returning user request: "${request}"`);
+            return request;
+        }
+        if (!request) {
+            console.log(`[Image Prompt] No user request, returning base description: "${base}"`);
+            return base;
+        }
+        try {
+            // Use DeepSeek to intelligently update the description with user's request
+            const openai = new openai_1.default({
+                apiKey: process.env.DEEPSEEK_API_KEY,
+                baseURL: 'https://api.deepseek.com',
+            });
+            const response = yield openai.chat.completions.create({
+                model: 'deepseek-chat',
+                messages: [
+                    {
+                        role: 'system',
+                        content: `You are an expert at creating image generation prompts. Your task is to take a detailed image description and a user's modification request, then create a new txt2img prompt that incorporates the user's changes while maintaining the coherence and detail of the original.
+
+IMPORTANT GUIDELINES:
+1. Preserve the core scene, style, and composition from the original description
+2. Integrate the user's requested changes naturally into the scene
+3. Maintain descriptive detail and visual clarity appropriate for image generation
+4. Keep the same artistic style and quality level
+5. If the user requests contradictory changes, prioritize their new request
+6. Output ONLY the final combined prompt suitable for txt2img, no explanations
+7. Convert descriptive language into prompt-style language optimized for image generation
+
+Examples:
+- Description: "A serene mountain landscape at sunset with golden clouds reflecting on a calm lake"
+- User request: "add rain to the scene" 
+- Output: "A dramatic mountain landscape at sunset with golden storm clouds and gentle rain falling over a calm lake, creating a misty atmospheric effect, moody lighting"
+
+- Description: "A red sports car parked in front of a modern glass building with clean architecture"
+- User request: "make it blue instead"
+- Output: "A blue sports car parked in front of a modern glass building with clean architecture"`
+                    },
+                    {
+                        role: 'user',
+                        content: `Image description: "${base}"
+
+User's modification request: "${request}"
+
+Create a new txt2img prompt that incorporates the modification:`
+                    }
+                ],
+                temperature: 0.3,
+                max_tokens: 500
+            });
+            const combinedPrompt = ((_c = (_b = (_a = response.choices[0]) === null || _a === void 0 ? void 0 : _a.message) === null || _b === void 0 ? void 0 : _b.content) === null || _c === void 0 ? void 0 : _c.trim()) || '';
+            if (combinedPrompt) {
+                console.log(`[Image Prompt] Successfully created updated prompt:`);
+                console.log(`[Image Prompt] Base description: "${base.substring(0, 100)}..."`);
+                console.log(`[Image Prompt] User request: "${request}"`);
+                console.log(`[Image Prompt] Final prompt: "${combinedPrompt}"`);
+                return combinedPrompt;
+            }
+            else {
+                console.warn('[Image Prompt] LLM response empty, falling back to simple append');
+                return `${base}. ${request}`.trim();
+            }
+        }
+        catch (error) {
+            console.error('[Image Prompt] Error calling LLM for prompt combination:', error);
+            return `${base}. ${request}`.trim(); // Fallback to simple append
+        }
+    });
+}
 const SYSTEM_PROMPT_DEFAULT = `You are a helpful AI assistant. You can assist with a wide range of topics and requests, including mature or explicit content when requested by the user. You should respond naturally and without unnecessary content warnings, while being respectful and informative.
 
 IMPORTANT: When a user asks you to generate, create, draw, make, edit, or modify an image, you MUST immediately call the generate_image tool. Do NOT provide a text description of what the image should look like - instead, call the tool directly with the appropriate prompt. The tool will handle the actual image generation.
@@ -88,17 +194,7 @@ You are an expert problem solver with deep technical knowledge. You can assist w
 
 IMPORTANT: You do NOT have access to any external tools, agents, or delegation capabilities. You cannot call external services or delegate tasks. You must provide direct, detailed responses using your own knowledge and reasoning.
 
-For complex tasks that benefit from step-by-step reasoning, respond with a detailed, step-by-step reasoning process that demonstrates sophisticated analytical thinking.
-
-MAKE SURE to format your response with a set of <thinking></thinking> tags for your reasoning and a set of <answer></answer> tags for the final answer.
-
-Example response structure:
-<thinking>
-[Your detailed, step-by-step reasoning process]
-</thinking>
-<answer>
-[Your final answer]
-</answer>
+For complex tasks that benefit from step-by-step reasoning, use your built-in reasoning capabilities to provide detailed, step-by-step analysis that demonstrates sophisticated analytical thinking.
 
 Approach problems with confidence while maintaining thoroughness. When solving problems:
 
@@ -123,19 +219,6 @@ Your goal is to model how an expert confidently thinks through complex problems 
 
 Be extremely thorough and don't shorten or simplify any portion of your response. This is extremely important. 
 
-Use a single set of <thinking> tags to provide your reasoning and then a single set of <answer> tags for the final answer.
-
-YOU MUST INCLUDE THE <thinking></thinking> AND <answer></answer> TAGS IN YOUR RESPONSE. We use the tags to parse your response in the frontend and display the thinking in a UI. remember both opening and closing tags.
-
-Example response structure:
-<thinking>
-[Your detailed, step-by-step reasoning process]
-</thinking>
-<answer>
-[Your final answer]
-</answer>
-
-These xml tags will be parsed and the content between them will be displayed in the UI.
 `;
 if (!OPENROUTER_API_KEY) {
     console.error("FATAL ERROR: OPENROUTER_API_KEY environment variable is not set.");
@@ -433,6 +516,20 @@ Based on the query and the provided results, which result (by its 0-based index)
 function performWebSearch(originalUserQuery, query) {
     return __awaiter(this, void 0, void 0, function* () {
         console.log(`[Web Search] Original Query: "${originalUserQuery}", Search Query: "${query}"`);
+        // Use Serper API if available, otherwise fall back to DuckDuckGo scraping
+        if (SERPER_API_KEY) {
+            console.log(`[Web Search] Using Serper API for search`);
+            return yield performSerperWebSearch(query);
+        }
+        else {
+            console.log(`[Web Search] SERPER_API_KEY not configured, falling back to DuckDuckGo scraping`);
+            return yield performDuckDuckGoWebSearch(query);
+        }
+    });
+}
+// --- DuckDuckGo Web Search Function (Fallback) ---
+function performDuckDuckGoWebSearch(query) {
+    return __awaiter(this, void 0, void 0, function* () {
         let ddgPage = null;
         let browser = null;
         try {
@@ -554,6 +651,68 @@ const webSearchTool = {
         }
     }
 };
+// --- Serper API Web Search Function ---
+function performSerperWebSearch(query) {
+    return __awaiter(this, void 0, void 0, function* () {
+        var _a;
+        try {
+            console.log(`[Serper Web Search] Starting search for: ${query}`);
+            if (!SERPER_API_KEY) {
+                throw new Error('SERPER_API_KEY is not configured');
+            }
+            const response = yield axios_1.default.post('https://google.serper.dev/search', {
+                q: query,
+                num: 10, // Get 10 results
+                gl: 'us', // Country: United States
+                hl: 'en' // Language: English
+            }, {
+                headers: {
+                    'X-API-KEY': SERPER_API_KEY,
+                    'Content-Type': 'application/json'
+                },
+                timeout: 10000 // 10 second timeout
+            });
+            if (response.status !== 200) {
+                throw new Error(`Serper API returned status ${response.status}`);
+            }
+            const data = response.data;
+            console.log(`[Serper Web Search] Received ${((_a = data.organic) === null || _a === void 0 ? void 0 : _a.length) || 0} organic results`);
+            if (!data.organic || data.organic.length === 0) {
+                return { firstPageContent: "No search results found.", allResults: [] };
+            }
+            // Convert Serper results to our SearchResult format
+            const searchResults = data.organic.slice(0, 10).map((result) => ({
+                title: result.title || '',
+                snippet: result.snippet || '',
+                url: result.link || ''
+            })).filter((result) => result.title && result.snippet && result.url);
+            // Get content from top 2 results
+            const topResults = searchResults.slice(0, 2);
+            let combinedContent = '';
+            for (const result of topResults) {
+                try {
+                    const pageContent = yield fetchPageContent(result.url, yield getBrowserInstance());
+                    if (pageContent) {
+                        combinedContent += `Source: ${result.title} (${result.url})\n\n${pageContent}\n\n---\n\n`;
+                    }
+                }
+                catch (error) {
+                    console.warn(`[Serper Web Search] Failed to fetch content from ${result.url}:`, error);
+                    // Add snippet as fallback
+                    combinedContent += `Source: ${result.title} (${result.url})\n\n${result.snippet}\n\n---\n\n`;
+                }
+            }
+            return {
+                firstPageContent: combinedContent || "Could not retrieve detailed content from search results.",
+                allResults: searchResults
+            };
+        }
+        catch (error) {
+            console.error(`[Serper Web Search] Error:`, error.message);
+            return `Error performing web search: ${error.message}`;
+        }
+    });
+}
 // --- Anthropic Web Search Function ---
 function performAnthropicWebSearch(query, userMessage) {
     return __awaiter(this, void 0, void 0, function* () {
@@ -956,25 +1115,38 @@ function runTools(res, toolCalls, originalUserQuery, conversationId) {
 }
 // --- Main Streaming Chat Endpoint ---
 router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, e_2, _b, _c, _d, e_3, _e, _f, _g, e_4, _h, _j, _k, e_5, _l, _m;
-    var _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z, _0;
+    var _a, e_2, _b, _c, _d, e_3, _e, _f, _g, e_4, _h, _j, _k, e_5, _l, _m, _o, e_6, _p, _q;
+    var _r, _s, _t, _u, _v, _w, _x, _y, _z, _0, _1, _2, _3, _4;
     // Initialize variables for tracking the final response state
     let finalAiMessageTextForDb = "";
     let finalAiImageForDb = null;
     let finalAiImagePromptForDb = null;
     let finalAiSourcesForDb = null;
-    const userId = (_o = req.user) === null || _o === void 0 ? void 0 : _o._id;
+    const userId = (_r = req.user) === null || _r === void 0 ? void 0 : _r._id;
     const { messages, conversationId, base64ImageDataUri = null, previousImageUrl = null, documentName = null, documentContent = null, isRegeneration = false, originalMessageId = null, selectedTool = 'normal' } = req.body;
     console.log(`[/api/chat/stream] ===== NEW REQUEST =====`);
     console.log(`[/api/chat/stream] User: ${userId || 'Anonymous'}, Conv: ${conversationId}`);
     console.log(`[/api/chat/stream] Tool: ${selectedTool}, Regen: ${isRegeneration}, OriginalMsgID: ${originalMessageId}`);
     console.log(`[/api/chat/stream] Image: ${!!base64ImageDataUri}, PrevImage: ${!!previousImageUrl}, Document: ${!!documentName}`);
+    if (previousImageUrl) {
+        console.log(`[/api/chat/stream] previousImageUrl provided: ${previousImageUrl.substring(0, 100)}...`);
+    }
     console.log(`[/api/chat/stream] Messages count: ${messages.length}`);
     if (!Array.isArray(messages) || messages.length === 0) {
         return res.status(400).json({ message: "Invalid request: messages array is required." });
     }
     if (userId && !conversationId) {
         return res.status(400).json({ message: "Invalid request: conversationId is required for logged-in users." });
+    }
+    // Check usage limits for free users
+    if (userId) {
+        const usageCheck = yield usageService_1.usageService.canUserSendMessage(userId.toString());
+        if (!usageCheck.canSend) {
+            return res.status(429).json({
+                message: usageCheck.reason || "Message limit reached",
+                usageInfo: usageCheck.usageInfo
+            });
+        }
     }
     // Create AbortController for this request
     const abortController = new AbortController();
@@ -992,7 +1164,7 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
     const originalUserPrompt = typeof (latestUserMessage === null || latestUserMessage === void 0 ? void 0 : latestUserMessage.content) === 'string' ? latestUserMessage.content : "";
     const latestUserMessageIndex = messagesForLlm.length - 1;
     let baseImageUriForCurrentRequest = base64ImageDataUri;
-    console.log(`[Stream] baseImageUriForCurrentRequest set to: ${baseImageUriForCurrentRequest ? baseImageUriForCurrentRequest.substring(0, 50) + '...' : 'null'}`);
+    console.log(`[Stream] baseImageUriForCurrentRequest set to: ${baseImageUriForCurrentRequest ? (baseImageUriForCurrentRequest.startsWith('data:') ? '[DATA_URI]' : baseImageUriForCurrentRequest.substring(0, 50) + '...') : 'null'}`);
     let claudeDescription = null;
     let sourceResultsForResponse = []; // Initialize for this request
     let docContext = "";
@@ -1000,11 +1172,13 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
     global[`streamWebSearchSources_${conversationId}`] = null;
     global[`streamImageResult_${conversationId}`] = null;
     try {
-        // --- Image Description (same as non-streaming) ---
+        // --- Image Description with User Context ---
         if (baseImageUriForCurrentRequest && !isRegeneration) {
             console.log("[Stream] Analyzing attached image with Claude...");
             try {
-                claudeDescription = yield (0, visionService_1.describeImageWithClaude)(baseImageUriForCurrentRequest);
+                // Get the user's message to provide context for image analysis
+                const userMessage = ((_s = messages.find(m => m.role === 'user')) === null || _s === void 0 ? void 0 : _s.content) || '';
+                claudeDescription = yield (0, visionService_1.describeImageWithClaude)(baseImageUriForCurrentRequest, userMessage);
                 console.log(`[Stream] Claude image description: ${claudeDescription === null || claudeDescription === void 0 ? void 0 : claudeDescription.substring(0, 100)}...`);
             }
             catch (imageError) {
@@ -1012,39 +1186,17 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                 claudeDescription = "[Error: Could not analyze the attached image]";
             }
         }
-        // --- Document Processing (same as non-streaming) ---
+        // --- Enhanced Document Processing ---
         if (documentContent && documentName && !isRegeneration) {
             console.log(`[Stream] Processing document: ${documentName}`);
-            let base64ToParse = null;
-            let parsingMethod = "";
-            let isPotentialPdf = false;
-            if (typeof documentContent === 'string') {
-                if (documentContent.startsWith('data:application/pdf;base64,')) {
-                    base64ToParse = documentContent.substring('data:application/pdf;base64,'.length);
-                    parsingMethod = "Data URI";
-                    isPotentialPdf = true;
-                }
-                else if (documentName && documentName.toLowerCase().endsWith('.pdf')) {
-                    base64ToParse = documentContent;
-                    parsingMethod = "Assumed Raw Base64";
-                    isPotentialPdf = true;
-                }
-                else {
-                    docContext = `\\n\\n[Document "${documentName}" content]:\\n${documentContent}\\n[End of document]\\n\\n`;
-                }
-                if (isPotentialPdf && base64ToParse !== null) {
-                    try {
-                        const pdfBuffer = buffer_1.Buffer.from(base64ToParse, 'base64');
-                        const pdfData = yield (0, pdf_parse_1.default)(pdfBuffer);
-                        docContext = pdfData.text ? `\\n\\n[Document "${documentName}" content]:\\n${pdfData.text.trim()}\\n[End of document]\\n\\n` : `\\n\\n[Document "${documentName}" - PDF Parsed but no text content extracted]\\n\\n`;
-                    }
-                    catch (pdfError) {
-                        docContext = `\\n\\n[PDF Parsing Failed for ${documentName}: ${pdfError.message}]\\n\\n`;
-                    }
-                }
+            try {
+                const documentResult = yield (0, documentService_1.processDocument)(documentContent, documentName);
+                docContext = (0, documentService_1.formatDocumentForChat)(documentResult, documentName);
+                console.log(`[Stream] Document processed successfully. Type: ${documentResult.type}, Length: ${documentResult.text.length}`);
             }
-            else {
-                docContext = `\\n\\n[Document Processing Skipped for ${documentName}: Content was not in expected text format]\\n\\n`;
+            catch (documentError) {
+                console.error("[Stream] Error processing document:", documentError);
+                docContext = `\n\n[Document Processing Error for "${documentName}": ${documentError.message}]\n\n`;
             }
         }
         // Add contexts to user message
@@ -1097,9 +1249,14 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
             console.log("[Stream] Normal conversation mode - no tools");
         }
         else if (selectedTool === 'thinking') {
-            // No tools for thinking mode, just different system prompt
+            // Use DeepSeek R1 for thinking mode with reasoning_content streaming
             toolChoiceForStreaming = "none";
-            console.log("[Stream] Thinking mode - no tools");
+            console.log("[Stream] Thinking mode - using DeepSeek R1");
+        }
+        else if (selectedTool === 'agent') {
+            // Agent mode - will be handled separately
+            toolChoiceForStreaming = "none";
+            console.log("[Stream] Agent mode - will use agent service");
         }
         console.log(`[Stream] Tools configured: ${toolsForStreaming.map(t => t.function.name).join(', ') || 'none'}`);
         console.log(`[Stream] Tool choice: ${JSON.stringify(toolChoiceForStreaming)}`);
@@ -1109,9 +1266,84 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
         console.log(`[Stream] DEBUG - selectedTool: ${selectedTool}, documentName: ${documentName}, baseImageUriForCurrentRequest: ${!!baseImageUriForCurrentRequest}`);
         console.log(`[Stream] DEBUG - toolsConfigured: ${toolsForStreaming.map(t => t.function.name).join(', ')}`);
         console.log(`[Stream] DEBUG - originalUserPrompt: "${originalUserPrompt}"`);
-        // Use OpenRouter with proper tool calling
-        const stream = yield openrouter.chat.completions.create({
-            model: MODEL_NAME,
+        // Use DeepSeek R1 for thinking mode, otherwise use OpenRouter
+        const modelToUse = selectedTool === 'thinking' ? 'deepseek-reasoner' : MODEL_NAME;
+        const clientToUse = selectedTool === 'thinking' ? new openai_1.default({
+            apiKey: process.env.DEEPSEEK_API_KEY,
+            baseURL: 'https://api.deepseek.com/v1'
+        }) : openrouter;
+        console.log(`[Stream] Using model: ${modelToUse} for tool: ${selectedTool}`);
+        // Handle agent mode separately
+        if (selectedTool === 'agent') {
+            console.log("[Stream] Agent mode detected - using agent service");
+            // Create a unique session ID for this conversation
+            const sessionId = conversationId || `conv_${userId}_${Date.now()}`;
+            try {
+                // Use the agent service to process the message
+                const agentStream = agentService_1.agentService.processMessage(sessionId, originalUserPrompt, abortController.signal);
+                try {
+                    for (var _5 = true, agentStream_1 = __asyncValues(agentStream), agentStream_1_1; agentStream_1_1 = yield agentStream_1.next(), _a = agentStream_1_1.done, !_a; _5 = true) {
+                        _c = agentStream_1_1.value;
+                        _5 = false;
+                        const chunk = _c;
+                        // Check if request was aborted
+                        if (abortController.signal.aborted) {
+                            console.log(`[/api/chat/stream] Request was aborted, stopping agent stream`);
+                            return;
+                        }
+                        try {
+                            const parsedChunk = JSON.parse(chunk);
+                            // Handle different types of agent responses
+                            if (parsedChunk.reasoning) {
+                                // Reasoning content from agent
+                                console.log("[STREAM SENDING AGENT REASONING CHUNK]:", JSON.stringify(parsedChunk.reasoning));
+                                res.write(`data: ${JSON.stringify({ reasoning: parsedChunk.reasoning })}\n\n`);
+                                // Accumulate reasoning content for database
+                                if (parsedChunk.reasoning.content) {
+                                    if (!global[`streamReasoningContent_${conversationId}`]) {
+                                        global[`streamReasoningContent_${conversationId}`] = '';
+                                    }
+                                    global[`streamReasoningContent_${conversationId}`] += parsedChunk.reasoning.content;
+                                }
+                            }
+                            else if (parsedChunk.content) {
+                                // Direct content from agent
+                                console.log("[STREAM SENDING AGENT CONTENT CHUNK]:", parsedChunk.content);
+                                res.write(`data: ${JSON.stringify({ content: parsedChunk.content })}\n\n`);
+                            }
+                            // Accumulate content for database
+                            if (parsedChunk.content) {
+                                finalAiMessageTextForDb += parsedChunk.content;
+                            }
+                        }
+                        catch (parseError) {
+                            // If it's not JSON, treat as direct content
+                            console.log("[Stream] Agent chunk (non-JSON):", chunk);
+                            res.write(`data: ${JSON.stringify({ content: chunk })}\n\n`);
+                            finalAiMessageTextForDb += chunk;
+                        }
+                    }
+                }
+                catch (e_2_1) { e_2 = { error: e_2_1 }; }
+                finally {
+                    try {
+                        if (!_5 && !_a && (_b = agentStream_1.return)) yield _b.call(agentStream_1);
+                    }
+                    finally { if (e_2) throw e_2.error; }
+                }
+                // Send end marker
+                res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+                return;
+            }
+            catch (agentError) {
+                console.error("[Stream] Agent service error:", agentError);
+                res.write(`data: ${JSON.stringify({ content: `❌ Agent Error: ${agentError.message}` })}\n\n`);
+                res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+                return;
+            }
+        }
+        const stream = yield clientToUse.chat.completions.create({
+            model: modelToUse,
             messages: messagesForLlm,
             tools: toolsForStreaming.length > 0 ? toolsForStreaming : undefined,
             tool_choice: toolsForStreaming.length > 0 ? toolChoiceForStreaming : undefined,
@@ -1122,16 +1354,27 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
         let isWaitingForToolResponse = false; // Flag to prevent streaming during tool execution
         let hasToolsConfigured = toolsForStreaming.length > 0; // Check if tools are available
         try {
-            main_stream_loop: for (var _1 = true, stream_2 = __asyncValues(stream), stream_2_1; stream_2_1 = yield stream_2.next(), _a = stream_2_1.done, !_a; _1 = true) {
-                _c = stream_2_1.value;
-                _1 = false;
-                const chunk = _c;
+            main_stream_loop: for (var _6 = true, stream_2 = __asyncValues(stream), stream_2_1; stream_2_1 = yield stream_2.next(), _d = stream_2_1.done, !_d; _6 = true) {
+                _f = stream_2_1.value;
+                _6 = false;
+                const chunk = _f;
                 // Check if request was aborted
                 if (abortController.signal.aborted) {
                     console.log(`[/api/chat/stream] Request was aborted, stopping stream`);
                     return;
                 }
-                const delta = (_p = chunk.choices[0]) === null || _p === void 0 ? void 0 : _p.delta;
+                const delta = (_t = chunk.choices[0]) === null || _t === void 0 ? void 0 : _t.delta;
+                // Handle DeepSeek R1 reasoning_content streaming for thinking mode
+                if (selectedTool === 'thinking' && (delta === null || delta === void 0 ? void 0 : delta.reasoning_content)) {
+                    const reasoningContent = delta.reasoning_content;
+                    console.log("[STREAM SENDING REASONING CHUNK]:", JSON.stringify({ reasoning: { content: reasoningContent, status: 'streaming' } }));
+                    res.write(`data: ${JSON.stringify({ reasoning: { content: reasoningContent, status: 'streaming' } })}\n\n`);
+                    // Accumulate reasoning content for database
+                    if (!global[`streamReasoningContent_${conversationId}`]) {
+                        global[`streamReasoningContent_${conversationId}`] = '';
+                    }
+                    global[`streamReasoningContent_${conversationId}`] += reasoningContent;
+                }
                 // Stream content if we're not waiting for tool response
                 if ((delta === null || delta === void 0 ? void 0 : delta.content) && delta.content.trim() !== '' && !isWaitingForToolResponse) {
                     // Filter out unwanted model artifacts like python_tag
@@ -1178,15 +1421,15 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                             const currentTool = toolCalls[toolCallDelta.index];
                             if (toolCallDelta.id)
                                 currentTool.id = toolCallDelta.id;
-                            if ((_q = toolCallDelta.function) === null || _q === void 0 ? void 0 : _q.name)
+                            if ((_u = toolCallDelta.function) === null || _u === void 0 ? void 0 : _u.name)
                                 currentTool.function.name += toolCallDelta.function.name;
-                            if ((_r = toolCallDelta.function) === null || _r === void 0 ? void 0 : _r.arguments)
+                            if ((_v = toolCallDelta.function) === null || _v === void 0 ? void 0 : _v.arguments)
                                 currentTool.function.arguments += toolCallDelta.function.arguments;
                         }
                     }
                 }
                 // Check for finish reason (end of current LLM turn)
-                if ((_s = chunk.choices[0]) === null || _s === void 0 ? void 0 : _s.finish_reason) {
+                if ((_w = chunk.choices[0]) === null || _w === void 0 ? void 0 : _w.finish_reason) {
                     const finishReason = chunk.choices[0].finish_reason;
                     console.log(`[Stream] LLM finished with reason: ${finishReason}, toolCalls collected: ${toolCalls.length}`);
                     if (finishReason === 'tool_calls') {
@@ -1197,7 +1440,7 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                         for (const toolCall of toolCalls) {
                             // ... (existing tool call execution logic, including setting finalAiImageForDb, finalAiImagePromptForDb if image tool) ...
                             // Ensure this part is complete and correct as per existing logic
-                            const toolName = (_t = toolCall.function) === null || _t === void 0 ? void 0 : _t.name;
+                            const toolName = (_x = toolCall.function) === null || _x === void 0 ? void 0 : _x.name;
                             const toolCallId = toolCall.id;
                             if (!toolName || !toolCallId)
                                 continue;
@@ -1288,8 +1531,48 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                             console.log(`[Image Generation] Will edit image: ${imageToEdit.substring(0, 100)}...`);
                                         }
                                     }
-                                    // Call the BFL API to generate or edit the image
-                                    const imageUrl = yield (0, bflImageService_1.callBflFluxDev)(imageToolCallInfo.prompt, imageToEdit);
+                                    // Safety: if a previous image (from frontend) or current upload exists but LLM didn't mark as edit,
+                                    // force img2img by supplying the image to the model.
+                                    if (!imageToEdit && (previousImageUrl || baseImageUriForCurrentRequest)) {
+                                        imageToEdit = previousImageUrl || baseImageUriForCurrentRequest;
+                                        console.log("[Image Generation] Forcing img2img using provided image despite non-edit request");
+                                    }
+                                    // Call the Flux Kontext Pro API to generate or edit the image
+                                    // If editing, get base description and create enhanced prompt
+                                    let finalGenPrompt = imageToolCallInfo.prompt;
+                                    if (imageToEdit) {
+                                        try {
+                                            let baseDescription = '';
+                                            let isGeneratedImage = false;
+                                            // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                            const chatForPrompt = yield Chat_1.default.findOne({ conversationId }).lean();
+                                            if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                                for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                    const m = chatForPrompt.messages[i];
+                                                    if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                        console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                        baseDescription = yield getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                        isGeneratedImage = true;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            // If not found as generated image, treat as uploaded image
+                                            if (!isGeneratedImage) {
+                                                console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                                baseDescription = yield getBaseImageDescription(imageToEdit, false);
+                                            }
+                                            // Create enhanced prompt using base description + user request
+                                            finalGenPrompt = yield buildUpdatedImagePrompt(baseDescription, imageToolCallInfo.prompt);
+                                        }
+                                        catch (e) {
+                                            console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                            // Fallback to original user prompt
+                                            finalGenPrompt = imageToolCallInfo.prompt;
+                                        }
+                                    }
+                                    console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                    const imageUrl = yield (0, bflImageService_1.callBflFluxKontextPro)(finalGenPrompt, imageToEdit);
                                     const imageGenResponseText = imageToEdit ?
                                         `I've edited the image based on your request: "${imageToolCallInfo.prompt}".` :
                                         `I've generated an image based on your prompt: "${imageToolCallInfo.prompt}".`;
@@ -1346,11 +1629,11 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                 model: MODEL_NAME, messages: messagesForLlm, stream: true,
                             });
                             try {
-                                for (var _2 = true, nextStream_1 = (e_3 = void 0, __asyncValues(nextStream)), nextStream_1_1; nextStream_1_1 = yield nextStream_1.next(), _d = nextStream_1_1.done, !_d; _2 = true) {
-                                    _f = nextStream_1_1.value;
-                                    _2 = false;
-                                    const nextChunk = _f;
-                                    const nextDelta = (_u = nextChunk.choices[0]) === null || _u === void 0 ? void 0 : _u.delta;
+                                for (var _7 = true, nextStream_1 = (e_4 = void 0, __asyncValues(nextStream)), nextStream_1_1; nextStream_1_1 = yield nextStream_1.next(), _g = nextStream_1_1.done, !_g; _7 = true) {
+                                    _j = nextStream_1_1.value;
+                                    _7 = false;
+                                    const nextChunk = _j;
+                                    const nextDelta = (_y = nextChunk.choices[0]) === null || _y === void 0 ? void 0 : _y.delta;
                                     if ((nextDelta === null || nextDelta === void 0 ? void 0 : nextDelta.content) && nextDelta.content.trim() !== '') {
                                         let cleanNextContent = nextDelta.content;
                                         // Remove python_tag artifacts
@@ -1379,19 +1662,19 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                             res.write(`data: ${JSON.stringify({ content: cleanNextContent })}\n\n`);
                                         }
                                     }
-                                    if (((_v = nextChunk.choices[0]) === null || _v === void 0 ? void 0 : _v.finish_reason) === 'stop') {
+                                    if (((_z = nextChunk.choices[0]) === null || _z === void 0 ? void 0 : _z.finish_reason) === 'stop') {
                                         finalAiMessageTextForDb = currentStreamAccumulatedContent; // Final text is from this stream
                                         console.log("[Stream] Interaction ended after tool call follow-up.");
                                         break main_stream_loop;
                                     }
                                 }
                             }
-                            catch (e_3_1) { e_3 = { error: e_3_1 }; }
+                            catch (e_4_1) { e_4 = { error: e_4_1 }; }
                             finally {
                                 try {
-                                    if (!_2 && !_d && (_e = nextStream_1.return)) yield _e.call(nextStream_1);
+                                    if (!_7 && !_g && (_h = nextStream_1.return)) yield _h.call(nextStream_1);
                                 }
-                                finally { if (e_3) throw e_3.error; }
+                                finally { if (e_4) throw e_4.error; }
                             }
                         }
                     }
@@ -1405,7 +1688,7 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                             messagesForLlm.push({ role: 'assistant', tool_calls: toolCalls });
                             let toolResponses = [];
                             for (const toolCall of toolCalls) {
-                                const toolName = (_w = toolCall.function) === null || _w === void 0 ? void 0 : _w.name;
+                                const toolName = (_0 = toolCall.function) === null || _0 === void 0 ? void 0 : _0.name;
                                 const toolCallId = toolCall.id;
                                 if (!toolName || !toolCallId)
                                     continue;
@@ -1481,8 +1764,48 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                                 console.log(`[Image Generation] Will edit image: ${imageToEdit.substring(0, 100)}...`);
                                             }
                                         }
-                                        // Call the BFL API to generate or edit the image
-                                        const imageUrl = yield (0, bflImageService_1.callBflFluxDev)(imageToolCallInfo.prompt, imageToEdit);
+                                        // Safety: if a previous image (from frontend) or current upload exists but LLM didn't mark as edit,
+                                        // force img2img by supplying the image to the model.
+                                        if (!imageToEdit && (previousImageUrl || baseImageUriForCurrentRequest)) {
+                                            imageToEdit = previousImageUrl || baseImageUriForCurrentRequest;
+                                            console.log("[Image Generation] Forcing img2img using provided image despite non-edit request");
+                                        }
+                                        // Call the Flux Kontext Pro API to generate or edit the image
+                                        // If editing, get base description and create enhanced prompt
+                                        let finalGenPrompt = imageToolCallInfo.prompt;
+                                        if (imageToEdit) {
+                                            try {
+                                                let baseDescription = '';
+                                                let isGeneratedImage = false;
+                                                // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                                const chatForPrompt = yield Chat_1.default.findOne({ conversationId }).lean();
+                                                if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                                    for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                        const m = chatForPrompt.messages[i];
+                                                        if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                            console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                            baseDescription = yield getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                            isGeneratedImage = true;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                // If not found as generated image, treat as uploaded image
+                                                if (!isGeneratedImage) {
+                                                    console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                                    baseDescription = yield getBaseImageDescription(imageToEdit, false);
+                                                }
+                                                // Create enhanced prompt using base description + user request
+                                                finalGenPrompt = yield buildUpdatedImagePrompt(baseDescription, imageToolCallInfo.prompt);
+                                            }
+                                            catch (e) {
+                                                console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                                // Fallback to original user prompt
+                                                finalGenPrompt = imageToolCallInfo.prompt;
+                                            }
+                                        }
+                                        console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                        const imageUrl = yield (0, bflImageService_1.callBflFluxKontextPro)(finalGenPrompt, imageToEdit);
                                         const imageGenResponseText = imageToEdit ?
                                             `I've edited the image based on your request: "${imageToolCallInfo.prompt}".` :
                                             `I've generated an image based on your prompt: "${imageToolCallInfo.prompt}".`;
@@ -1533,11 +1856,11 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                     model: MODEL_NAME, messages: messagesForLlm, stream: true,
                                 });
                                 try {
-                                    for (var _3 = true, nextStream_2 = (e_4 = void 0, __asyncValues(nextStream)), nextStream_2_1; nextStream_2_1 = yield nextStream_2.next(), _g = nextStream_2_1.done, !_g; _3 = true) {
-                                        _j = nextStream_2_1.value;
-                                        _3 = false;
-                                        const nextChunk = _j;
-                                        const nextDelta = (_x = nextChunk.choices[0]) === null || _x === void 0 ? void 0 : _x.delta;
+                                    for (var _8 = true, nextStream_2 = (e_5 = void 0, __asyncValues(nextStream)), nextStream_2_1; nextStream_2_1 = yield nextStream_2.next(), _k = nextStream_2_1.done, !_k; _8 = true) {
+                                        _m = nextStream_2_1.value;
+                                        _8 = false;
+                                        const nextChunk = _m;
+                                        const nextDelta = (_1 = nextChunk.choices[0]) === null || _1 === void 0 ? void 0 : _1.delta;
                                         if ((nextDelta === null || nextDelta === void 0 ? void 0 : nextDelta.content) && nextDelta.content.trim() !== '') {
                                             let cleanNextContent = nextDelta.content;
                                             // Apply filtering
@@ -1560,19 +1883,19 @@ router.post('/stream', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                                                 res.write(`data: ${JSON.stringify({ content: cleanNextContent })}\n\n`);
                                             }
                                         }
-                                        if (((_y = nextChunk.choices[0]) === null || _y === void 0 ? void 0 : _y.finish_reason) === 'stop') {
+                                        if (((_2 = nextChunk.choices[0]) === null || _2 === void 0 ? void 0 : _2.finish_reason) === 'stop') {
                                             finalAiMessageTextForDb = currentStreamAccumulatedContent;
                                             console.log("[Stream] Interaction ended after collected tool call follow-up.");
                                             break main_stream_loop;
                                         }
                                     }
                                 }
-                                catch (e_4_1) { e_4 = { error: e_4_1 }; }
+                                catch (e_5_1) { e_5 = { error: e_5_1 }; }
                                 finally {
                                     try {
-                                        if (!_3 && !_g && (_h = nextStream_2.return)) yield _h.call(nextStream_2);
+                                        if (!_8 && !_k && (_l = nextStream_2.return)) yield _l.call(nextStream_2);
                                     }
-                                    finally { if (e_4) throw e_4.error; }
+                                    finally { if (e_5) throw e_5.error; }
                                 }
                             }
                             console.log("[Stream] Collected tool calls processed.");
@@ -1658,11 +1981,11 @@ Do not mention that you searched for information or that the information was scr
                                     stream: true,
                                 });
                                 try {
-                                    for (var _4 = true, followupStream_1 = (e_5 = void 0, __asyncValues(followupStream)), followupStream_1_1; followupStream_1_1 = yield followupStream_1.next(), _k = followupStream_1_1.done, !_k; _4 = true) {
-                                        _m = followupStream_1_1.value;
-                                        _4 = false;
-                                        const followupChunk = _m;
-                                        const followupDelta = (_z = followupChunk.choices[0]) === null || _z === void 0 ? void 0 : _z.delta;
+                                    for (var _9 = true, followupStream_1 = (e_6 = void 0, __asyncValues(followupStream)), followupStream_1_1; followupStream_1_1 = yield followupStream_1.next(), _o = followupStream_1_1.done, !_o; _9 = true) {
+                                        _q = followupStream_1_1.value;
+                                        _9 = false;
+                                        const followupChunk = _q;
+                                        const followupDelta = (_3 = followupChunk.choices[0]) === null || _3 === void 0 ? void 0 : _3.delta;
                                         if ((followupDelta === null || followupDelta === void 0 ? void 0 : followupDelta.content) && followupDelta.content.trim() !== '') {
                                             let cleanFollowupContent = followupDelta.content;
                                             // Remove python_tag artifacts
@@ -1690,17 +2013,17 @@ Do not mention that you searched for information or that the information was scr
                                                 res.write(`data: ${JSON.stringify({ content: cleanFollowupContent })}\n\n`);
                                             }
                                         }
-                                        if (((_0 = followupChunk.choices[0]) === null || _0 === void 0 ? void 0 : _0.finish_reason) === 'stop') {
+                                        if (((_4 = followupChunk.choices[0]) === null || _4 === void 0 ? void 0 : _4.finish_reason) === 'stop') {
                                             break; // Break from followupStream loop
                                         }
                                     }
                                 }
-                                catch (e_5_1) { e_5 = { error: e_5_1 }; }
+                                catch (e_6_1) { e_6 = { error: e_6_1 }; }
                                 finally {
                                     try {
-                                        if (!_4 && !_k && (_l = followupStream_1.return)) yield _l.call(followupStream_1);
+                                        if (!_9 && !_o && (_p = followupStream_1.return)) yield _p.call(followupStream_1);
                                     }
-                                    finally { if (e_5) throw e_5.error; }
+                                    finally { if (e_6) throw e_6.error; }
                                 }
                                 finalAiMessageTextForDb = currentStreamAccumulatedContent; // Override with synthesized fallback content
                                 console.log("[Stream] FALLBACK: Using synthesized fallback response for DB.");
@@ -1736,8 +2059,41 @@ Do not mention that you searched for information or that the information was scr
                                         }
                                     }
                                 }
-                                // Call the BFL API directly
-                                const imageUrl = yield (0, bflImageService_1.callBflFluxDev)(imagePrompt, imageToEdit);
+                                // Call the BFL API directly; get base description and create enhanced prompt
+                                let finalGenPrompt = imagePrompt;
+                                if (imageToEdit) {
+                                    try {
+                                        let baseDescription = '';
+                                        let isGeneratedImage = false;
+                                        // Check if it's an AI-generated image (has imagePrompt in chat history)
+                                        const chatForPrompt = yield Chat_1.default.findOne({ conversationId }).lean();
+                                        if (chatForPrompt && Array.isArray(chatForPrompt.messages)) {
+                                            for (let i = chatForPrompt.messages.length - 1; i >= 0; i--) {
+                                                const m = chatForPrompt.messages[i];
+                                                if (!m.isUser && m.imageUrl && m.imagePrompt && m.imageUrl === imageToEdit) {
+                                                    console.log(`[Image Generation] Found AI-generated image with prompt: "${m.imagePrompt}"`);
+                                                    baseDescription = yield getBaseImageDescription(imageToEdit, true, m.imagePrompt);
+                                                    isGeneratedImage = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        // If not found as generated image, treat as uploaded image
+                                        if (!isGeneratedImage) {
+                                            console.log(`[Image Generation] Treating as uploaded image, using Claude vision`);
+                                            baseDescription = yield getBaseImageDescription(imageToEdit, false);
+                                        }
+                                        // Create enhanced prompt using base description + user request
+                                        finalGenPrompt = yield buildUpdatedImagePrompt(baseDescription, imagePrompt);
+                                    }
+                                    catch (e) {
+                                        console.warn('[Image Generation] Could not get base description for coherency:', e);
+                                        // Fallback to original user prompt
+                                        finalGenPrompt = imagePrompt;
+                                    }
+                                }
+                                console.log(`[Image Generation] Final prompt for generation: "${finalGenPrompt}"`);
+                                const imageUrl = yield (0, bflImageService_1.callBflFluxKontextPro)(finalGenPrompt, imageToEdit);
                                 const imageGenResponseText = imageToEdit ?
                                     `I've edited the image based on your request: "${imagePrompt}".` :
                                     `I've generated an image based on your prompt: "${imagePrompt}".`;
@@ -1777,12 +2133,12 @@ Do not mention that you searched for information or that the information was scr
                 }
             } // End of main_stream_loop
         }
-        catch (e_2_1) { e_2 = { error: e_2_1 }; }
+        catch (e_3_1) { e_3 = { error: e_3_1 }; }
         finally {
             try {
-                if (!_1 && !_a && (_b = stream_2.return)) yield _b.call(stream_2);
+                if (!_6 && !_d && (_e = stream_2.return)) yield _e.call(stream_2);
             }
-            finally { if (e_2) throw e_2.error; }
+            finally { if (e_3) throw e_3.error; }
         }
         // --- After stream is fully processed ---
         console.log("[Stream] Processing complete. Final DB text will be:", finalAiMessageTextForDb.substring(0, 100) + "...");
@@ -1826,6 +2182,7 @@ Do not mention that you searched for information or that the information was scr
                     attachedImageUri: baseImageUriForCurrentRequest,
                     attachedDocumentName: documentName,
                 };
+                const reasoningContentFromGlobal = global[`streamReasoningContent_${conversationId}`] || null;
                 const aiMessageToSave = {
                     id: aiMessageId,
                     text: finalAiMessageTextForDb || (finalAiImageForDb ? "I've generated an image for you." : "No content"),
@@ -1834,7 +2191,7 @@ Do not mention that you searched for information or that the information was scr
                     imageUrl: finalAiImageForDb,
                     imagePrompt: finalAiImagePromptForDb,
                     sources: finalAiSourcesForDb,
-                    reasoningContent: global[`streamReasoningContent_${conversationId}`] || null,
+                    reasoningContent: reasoningContentFromGlobal,
                     attachedImageUri: null,
                     attachedDocumentName: null,
                 };
@@ -1863,18 +2220,20 @@ Do not mention that you searched for information or that the information was scr
                     }
                 }
                 else {
-                    const existingChat = yield Chat_1.default.findOne(findQuery);
-                    if (existingChat) {
-                        yield Chat_1.default.updateOne(findQuery, { $push: { messages: { $each: [userMessageToSave, aiMessageToSave] } }, $set: { updatedAt: new Date() } });
-                    }
-                    else {
-                        yield Chat_1.default.create({
-                            userId, conversationId,
-                            title: originalUserPrompt.substring(0, 50) + "...",
-                            messages: [userMessageToSave, aiMessageToSave],
-                            createdAt: new Date(), updatedAt: new Date()
-                        });
-                    }
+                    // Use findOneAndUpdate with upsert to handle both new and existing conversations
+                    yield Chat_1.default.findOneAndUpdate(findQuery, {
+                        $push: { messages: { $each: [userMessageToSave, aiMessageToSave] } },
+                        $set: {
+                            updatedAt: new Date(),
+                            title: originalUserPrompt.substring(0, 50) + "..." // Update title with first message
+                        },
+                        $setOnInsert: {
+                            createdAt: new Date()
+                        }
+                    }, {
+                        upsert: true,
+                        new: true
+                    });
                 }
                 console.log(`[Stream] History saved for conversation ${conversationId}.`);
             }
@@ -1897,6 +2256,12 @@ Do not mention that you searched for information or that the information was scr
         }
     }
     finally {
+        // Record message usage for free users
+        if (userId) {
+            usageService_1.usageService.recordMessageSent(userId.toString()).catch(error => {
+                console.error('[Stream] Error recording message usage:', error);
+            });
+        }
         // Clean up global context variables for this conversation
         delete global[`streamWebSearchSources_${conversationId}`];
         delete global[`streamImageResult_${conversationId}`];
@@ -2017,6 +2382,33 @@ Respond with only "true" if this question requires current information that woul
         }
     });
 }
+// --- Create new conversation ---
+router.post('/conversations', auth_1.protect, auth_1.requireAuth, (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    const userId = req.user._id;
+    const conversationId = `conv_${userId}_${Date.now()}`;
+    console.log(`Creating new conversation ${conversationId} for user ${userId}`);
+    try {
+        // Create a new chat document
+        const newChat = new Chat_1.default({
+            userId: userId,
+            conversationId: conversationId,
+            title: 'New Conversation',
+            messages: [],
+        });
+        yield newChat.save();
+        console.log(`Successfully created conversation ${conversationId} for user ${userId}`);
+        // Return the conversation in the format expected by the frontend
+        res.json({
+            id: conversationId,
+            title: 'New Conversation',
+            messages: [],
+        });
+    }
+    catch (error) {
+        console.error(`Error creating conversation for user ${userId}:`, error);
+        res.status(500).json({ error: 'Internal server error creating conversation' });
+    }
+}));
 // --- Get chat history (Modified for Auth & Multiple Conversations) ---
 router.get('/history', auth_1.protect, auth_1.requireAuth, (req, res) => __awaiter(void 0, void 0, void 0, function* () {
     const userId = req.user._id;
@@ -2040,6 +2432,7 @@ router.get('/history', auth_1.protect, auth_1.requireAuth, (req, res) => __await
                 imagePrompt: m.imagePrompt || null,
                 sources: m.sources || null,
                 reasoningContent: m.reasoningContent || null,
+                isReasoningStreaming: false, // Historical messages are not streaming
                 attachedImageUri: m.attachedImageUri || null,
                 attachedDocumentName: m.attachedDocumentName || null,
             }));
@@ -2080,6 +2473,18 @@ router.delete('/:conversationId', auth_1.protect, auth_1.requireAuth, (req, res)
     catch (error) {
         console.error(`Error deleting conversation ${conversationId} for user ${userId}:`, error);
         res.status(500).json({ error: 'Internal server error deleting conversation' });
+    }
+}));
+// --- Get user usage information ---
+router.get('/usage', auth_1.protect, auth_1.requireAuth, (req, res) => __awaiter(void 0, void 0, void 0, function* () {
+    const userId = req.user._id;
+    try {
+        const usageInfo = yield usageService_1.usageService.getUserUsage(userId.toString());
+        res.json(usageInfo);
+    }
+    catch (error) {
+        console.error(`Error fetching usage for user ${userId}:`, error);
+        res.status(500).json({ error: 'Internal server error fetching usage' });
     }
 }));
 exports.default = router;

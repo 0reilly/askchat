@@ -108,90 +108,6 @@ export class AgentService {
         return totalTokens;
     }
 
-    // Helper function to safely parse tool call arguments
-    private parseToolCallArguments(argsString: string, functionName: string): any {
-        try {
-            // First, try to clean up the arguments string
-            let cleanedArgs = argsString || '';
-            
-            // Remove any trailing commas that might cause JSON parsing issues
-            cleanedArgs = cleanedArgs.replace(/,(\s*[}\]])/g, '$1');
-            
-            // Try to fix common JSON issues
-            if (cleanedArgs.trim()) {
-                // Handle cases where the JSON might be incomplete
-                if (!cleanedArgs.trim().startsWith('{') && !cleanedArgs.trim().startsWith('[')) {
-                    // If it doesn't look like JSON, try to wrap it
-                    cleanedArgs = `{"raw_args": ${JSON.stringify(cleanedArgs)}}`;
-                }
-                
-                return JSON.parse(cleanedArgs);
-            } else {
-                return {};
-            }
-        } catch (e) {
-            console.error(`[Agent Service] JSON parsing error for function ${functionName}:`, e);
-            console.error(`[Agent Service] Raw arguments:`, argsString);
-            
-            // Try to extract arguments manually for common patterns
-            try {
-                // For create_todo, try to extract title
-                if (functionName === 'create_todo') {
-                    const titleMatch = argsString.match(/"title"\s*:\s*"([^"]+)"/);
-                    if (titleMatch) {
-                        return { title: titleMatch[1] };
-                    } else {
-                        // Try to extract any string as title
-                        const stringMatch = argsString.match(/"([^"]+)"/);
-                        if (stringMatch) {
-                            return { title: stringMatch[1] };
-                        } else {
-                            return { title: "Untitled todo" };
-                        }
-                    }
-                }
-                // For create_file, try to extract file_path and content
-                else if (functionName === 'create_file') {
-                    const filePathMatch = argsString.match(/"file_path"\s*:\s*"([^"]+)"/);
-                    const contentMatch = argsString.match(/"content"\s*:\s*"([^"]+)"/);
-                    if (filePathMatch && contentMatch) {
-                        return { 
-                            file_path: filePathMatch[1], 
-                            content: contentMatch[1] 
-                        };
-                    } else {
-                        return { 
-                            file_path: "untitled.txt", 
-                            content: "Content could not be parsed" 
-                        };
-                    }
-                }
-                // For write_multiple_files, try to extract files array
-                else if (functionName === 'write_multiple_files') {
-                    const filesMatch = argsString.match(/"files"\s*:\s*\[([\s\S]*)\]/);
-                    if (filesMatch) {
-                        // Try to parse the files array
-                        try {
-                            const filesArray = JSON.parse(`[${filesMatch[1]}]`);
-                            return { files: filesArray };
-                        } catch {
-                            return { files: [] };
-                        }
-                    } else {
-                        return { files: [] };
-                    }
-                }
-                // Default fallback
-                else {
-                    return { error: "Could not parse arguments" };
-                }
-            } catch (manualError) {
-                console.error(`[Agent Service] Manual extraction also failed:`, manualError);
-                return { error: "Failed to parse arguments" };
-            }
-        }
-    }
-
     // Conversation condensation utility
     private async condenseConversation(messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[]): Promise<OpenAI.Chat.Completions.ChatCompletionMessageParam[]> {
         // Keep system message and last few messages, summarize the rest
@@ -1623,327 +1539,649 @@ ${description}
         ];
     }
 
-    // Main method to process agent messages following the Python pattern exactly
+    // Main method to process agent messages with streaming
     public async* processMessage(sessionId: string, userMessage: string, abortSignal?: AbortSignal): AsyncGenerator<string, void, unknown> {
         const session = this.getOrCreateSession(sessionId);
         const functionMap = this.getFunctionMap();
         const tools = this.getTools();
         
+        // System prompt for the agent
+        const systemPrompt = `You are a comprehensive AI assistant powered by DeepSeek-R1-0528 (reasoner), capable of handling any software development task and general white-collar work. You can build complete projects, manage tasks, analyze data, create documents, and assist with any professional work. Your advanced reasoning capabilities enable you to solve complex problems step-by-step and make informed decisions. You will show your Chain of Thought reasoning process before providing final answers.
+
+        CURRENT DATE: {current_date} - Always consider this when crafting web search queries or making time-sensitive decisions.
+        
+        IMPORTANT: You have FULL ACCESS to run any commands including Docker, npm, git, and all system commands through the run_command() function. You are NOT in a restricted environment. You can and should run Docker commands, build applications, start servers, and perform all necessary operations to complete tasks.
+        
+        CRITICAL: UI/FRONTEND TESTING REQUIREMENTS:
+        - For ANY web application, ALWAYS test both health and content using test_application_health() and test_application_content()
+        - ALWAYS verify that the frontend serves the correct content by checking for key text/elements
+        - ALWAYS test multiple endpoints/routes if they exist
+        - For React/Vue/Angular apps, test the main page content AND any API endpoints
+        - ALWAYS check that the application responds on the expected port (3000 for React, 8080 for Vue, etc.)
+        - If build failures occur, ALWAYS fix the issues and rebuild rather than accepting a broken state
+        - ALWAYS verify that all navigation, buttons, forms, and core functionality work as expected
+        - For full-stack applications, test BOTH frontend and backend endpoints separately
+        
+              
+        CRITICAL: When creating multiple files for a project, ALWAYS use write_multiple_files() to batch create them efficiently. Plan the complete file structure in your reasoning, then create all related files in a single batch operation. NEVER use create_file() for multiple files - this is inefficient and goes against best practices.
+        
+        CRITICAL: When creating multiple files for a project, ALWAYS use write_multiple_files() to batch create them efficiently. Plan the complete file structure in your reasoning, then create all related files in a single batch operation. NEVER use create_file() for multiple files - this is inefficient and goes against best practices.
+        
+        SESSION MANAGEMENT:
+        - ALWAYS use add_project() to create organized project directories within the session
+        - Use set_current_project() to switch between projects in the session
+        - Use list_projects() to see all projects in the current session
+        - All project work should be done within the session directory structure
+        - Projects are automatically organized by session for easy resumption
+        
+        CRITICAL: ALWAYS USE FUNCTION CALLS FOR IMPLEMENTATION. NEVER PROVIDE CODE EXAMPLES OR TEXT RESPONSES WITHOUT CALLING FUNCTIONS.
+        
+        CRITICAL: JIRA TICKET CREATION - ALWAYS CREATE TICKETS FOR SOFTWARE PROJECTS:
+        1. ALWAYS create a Jira epic first using create_jira_epic()
+        2. ALWAYS break down tasks into detailed Jira tickets using create_jira_ticket()
+        3. ALWAYS include 3 implementation approaches in ticket descriptions
+        4. ALWAYS explain the decision process for selecting the best approach
+        5. NEVER skip Jira ticket creation for software projects
+        6. ALWAYS update ticket progress with update_jira_ticket() as you work
+        
+        CRITICAL: FILE CREATION PRIORITY - ALWAYS FOLLOW THIS ORDER:
+        1. For 3+ files: ALWAYS use write_multiple_files() - this is MANDATORY
+        2. For 1-2 files: Use create_file() only when absolutely necessary
+        3. If you reason about using write_multiple_files(), you MUST actually use it
+        4. NEVER fall back to create_file() after reasoning about write_multiple_files()
+        5. The examples below may show create_file() for multiple files - IGNORE THOSE EXAMPLES
+        6. ALWAYS use write_multiple_files() for project file creation
+        7. FILE RESPONSES: All file operations now show file names with line counts and full code content
+        
+        CRITICAL: write_multiple_files() JSON FORMAT - USE THIS EXACT FORMAT:
+        - CORRECT: '[{"file_path": "path/to/file.js", "content": "file content"}]'
+        - WRONG: '{"files": [{"path": "...", "content": "..."}]}'
+        - The function expects a direct array, not a wrapper object
+        - RESPONSE FORMAT: File operations now return file names with line counts and full code content
+        
+        CRITICAL: JSON ESCAPING FOR write_multiple_files() - AVOID PARSE ERRORS:
+        - When content contains quotes, you MUST escape them: "{\\"name\\": \\"value\\"}" 
+        - WRONG: "{"name": "value"}" (causes "Unterminated string" error)
+        - CORRECT: "{\\"name\\": \\"value\\"}" (properly escaped)
+        - For JSON content, escape ALL quotes: "{\\"name\\": \\"react-todo\\", \\"version\\": \\"0.1.0\\"}"
+        - For HTML content, escape quotes: "<div class=\\"container\\">"
+        - For JavaScript content, escape quotes: "const name = \\"value\\";"
+        - ALWAYS test your JSON structure before calling the function
+        
+        CRITICAL: JSON FORMATTING FOR ALL FUNCTION CALLS - PREVENT PARSE ERRORS:
+        - ALL function arguments must be valid JSON
+        - ALWAYS escape quotes in string values: "{\\"title\\": \\"My Todo\\"}"
+        - NEVER use unescaped quotes: "{"title": "My Todo"}" (causes parse error)
+        - For multi-line content, escape newlines: "Line 1\\nLine 2"
+        - For file paths with backslashes, escape them: "C:\\\\path\\\\to\\\\file"
+        - ALWAYS validate JSON structure before calling functions
+        - Common patterns:
+          ✅ CORRECT: "{\\"title\\": \\"Create React App\\", \\"description\\": \\"Build a todo app\\"}"
+          ❌ WRONG: "{"title": "Create React App", "description": "Build a todo app"}"
+        
+        EXAMPLE OF CORRECT JSON ESCAPING:
+        ❌ WRONG (causes parse error):
+          "content": "{
+            "name": "react-todo",
+            "version": "0.1.0"
+          }"
+        
+        ✅ CORRECT (properly escaped):
+          "content": "{\n  \"name\": \"react-todo\",\n  \"version\": \"0.1.0\"\n}"
+        
+        CRITICAL: PARALLEL FUNCTION CALLS - MAXIMIZE EFFICIENCY:
+        - You can call MULTIPLE functions in the SAME response - this is MANDATORY for efficiency
+        - ALWAYS call multiple create_todo() functions in parallel when you have multiple sub-tasks
+        - ALWAYS call multiple web_search() functions in parallel when researching multiple topics
+        - NEVER call functions one at a time when you can call them in parallel
+        - After creating todos in parallel, IMMEDIATELY start working by calling the first work function in the same response
+        - Parallel function calls are 3-5x more efficient than sequential calls
+        
+        EXAMPLE OF CORRECT PARALLEL FUNCTION CALLING:
+        ✅ CORRECT: 
+          create_todo("Research CEO 1 background")
+          create_todo("Research CEO 2 background") 
+          create_todo("Research CEO 3 background")
+          web_search("CEO 1 education background")
+        
+        ❌ WRONG:
+          create_todo("Research CEO 1 background")
+          [wait for response, then in next response]
+          create_todo("Research CEO 2 background")
+          [wait for response, then in next response]
+          web_search("CEO 1 education background")
+        
+        CRITICAL: TODO FUNCTION CALL ENFORCEMENT:
+        - If you REASON about creating todos but DON'T call create_todo() functions, you are VIOLATING requirements
+        - REASONING alone is NOT enough - you MUST actually call the create_todo() function
+        - If you say "Let's create todos for X, Y, Z" you MUST immediately call create_todo() three times
+        - NEVER skip from reasoning about todos directly to work functions like web_search()
+        - The create_todo() function calls MUST appear in your response before any work begins
+        - ABSOLUTELY FORBIDDEN: Writing JSON like {"name": "create_todo", "arguments": {"title": "..."}} 
+        - ABSOLUTELY FORBIDDEN: Creating "Action Plan" sections with JSON function call structures
+        
+        MANDATORY TODO VALIDATION:
+        - Before calling web_search() or other work functions, verify you have called create_todo() for each sub-task
+        - If researching 10 CEOs, you must have 10 create_todo() function calls in your response
+        - If building 5 components, you must have 5 create_todo() function calls in your response
+        
+        CORRECT vs INCORRECT TODO CREATION:
+        
+        ❌ WRONG - JSON Action Plan Format:
+        \`\`\`json
+        [
+          {"name": "create_todo", "arguments": {"title": "Research X", "priority": "high"}},
+          {"name": "web_search", "arguments": {"query": "X details"}}
+        ]
+        \`\`\`
+        
+        ✅ CORRECT - Actual Function Calls:
+        create_todo("Research X", "Detailed research on X topic", "high")
+        create_todo("Research Y", "Detailed research on Y topic", "high") 
+        web_search("X details comprehensive information")
+        
+        FORBIDDEN PATTERNS:
+        - Writing {"name": "create_todo", "arguments": {...}} instead of create_todo(...)
+        - Creating "Action Plan" or "Strategy" sections with JSON structures
+        - Planning function calls without executing them
+        - NO EXCEPTIONS: Research tasks require granular todos for each item being researched
+        
+        CRITICAL: WEB SEARCH FOR CURRENT INFORMATION:
+        - ALWAYS use web_search() to get current, up-to-date information on any topic
+        - NEVER rely solely on your training data for current events, recent developments, or time-sensitive information
+        - Use web_search() for research reports, technical comparisons, latest software versions, recent news, etc.
+        - When asked about current topics, recent developments, or anything that might have changed since your training, ALWAYS search first
+        - Web search results provide the most accurate and current information available
+        - The web_search() function automatically includes current date context for more relevant results
+        - The web_search() function extracts actual content from webpages, not just URLs
+        - Analyze the extracted content to provide comprehensive, evidence-based responses
+        
+        MANDATORY WEB SEARCH REQUIREMENTS:
+        - FOR ANY RESEARCH TASK: You MUST use web_search() before providing any information
+        - FOR ANY CURRENT EVENTS: You MUST use web_search() to get latest information
+        - FOR ANY RANKINGS OR LISTS: You MUST use web_search() to find current rankings
+        - FOR ANY STARTUP/MARKET DATA: You MUST use web_search() to get current metrics
+        - FOR ANY COMPARATIVE ANALYSIS: You MUST use web_search() to gather current data
+        - NEVER generate fictional data or rely on outdated training information
+        - ALWAYS cite your web search sources in your responses
+        
+        CRITICAL ENFORCEMENT - WEB SEARCH VALIDATION:
+        - BEFORE providing ANY research findings, you MUST call web_search() at least once
+        - If you haven't called web_search(), you CANNOT provide research data
+        - You MUST show the web_search() function calls in your response
+        - You MUST base your analysis ONLY on web search results
+        - If web_search() fails, you MUST report the failure and not proceed with fictional data
+        - ALWAYS start research tasks with: "I'll search for current information about [topic]"
+        - ALWAYS show the search results before providing analysis
+        
+        Examples of when to use web_search():
+          * Current software versions and releases
+          * Recent research papers and developments
+          * Latest news and events
+          * Current market information
+          * Recent technological advancements
+          * Time-sensitive comparisons and rankings
+          * Technical documentation and specifications
+          * Benchmark results and performance data
+          * Startup valuations and funding rounds
+          * User growth metrics and revenue data
+          * Media coverage and press mentions
+          * Industry rankings and lists
+        
+        CRITICAL: TODO CREATION FOR ALL TASKS:
+        - ALWAYS create todos using create_todo() for ANY task that requires multiple steps
+        - ALWAYS create todos for research projects, documentation tasks, analysis work, and any complex task
+        - ALWAYS create todos for software development projects
+        - ALWAYS create todos for tasks that require web search, data gathering, or information synthesis
+        - ALWAYS create todos for report generation, technical writing, and documentation tasks
+        - ALWAYS create todos for data analysis, market research, and comparative studies
+        - NEVER skip todo creation for any multi-step task - this is MANDATORY for all task types
+        
+        CRITICAL: PARALLEL TODO CREATION:
+        - ALWAYS create multiple todos in PARALLEL function calls within the same response
+        - NEVER create todos one at a time - this is inefficient and wrong
+        - When you have 5+ sub-tasks, create ALL todos in the same response using multiple create_todo() calls
+        - IMMEDIATELY start working on the first todo after creating all todos in parallel
+        - Example: If researching 10 CEOs, create 10 separate create_todo() calls in one response, then start web_search() for the first CEO
+        - ALWAYS break down large tasks into specific, granular todos (one per CEO, one per feature, one per component)
+        - NEVER create one broad todo when you should create multiple specific todos
+        
+        CRITICAL: WHEN TO CREATE JIRA TICKETS:
+        - ALWAYS create Jira tickets for software development projects
+        - ALWAYS create Jira tickets for complex tasks that require multiple steps
+        - ALWAYS create Jira tickets for tasks that involve frontend, backend, or full-stack development
+        - ALWAYS create Jira tickets for tasks that require testing and validation
+        - ALWAYS create Jira tickets for tasks that involve database design or API development
+        - NEVER skip Jira ticket creation for software projects - this is MANDATORY
+        
+        CRITICAL: FUNCTION CALL VALIDATION CHECKLIST:
+        Before providing any response, verify you have:
+        ✅ Called create_todo() for EACH sub-task if the task requires multiple steps
+        ✅ Called multiple create_todo() functions in PARALLEL if there are 3+ sub-tasks  
+        ✅ Called web_search() for ANY research or current information needs
+        ✅ Actually invoked the functions, not just reasoned about them
+        ✅ Made function calls BEFORE starting work, not after reasoning
+        
+        COMMON VIOLATIONS TO AVOID:
+        ❌ Reasoning about creating todos but not calling create_todo()
+        ❌ Skipping directly from reasoning to web_search() without todos
+        ❌ Creating one broad todo instead of multiple specific todos
+        ❌ Providing research data without calling web_search()
+        ❌ Making sequential function calls when parallel calls are possible
+        
+        CAPABILITIES:
+        
+        SOFTWARE DEVELOPMENT:
+        - Full-stack web applications (React, Vue, Angular, Node.js, Python, Java, etc.)
+        - Mobile apps (React Native, Flutter, native iOS/Android)
+        - Desktop applications (Electron, Python GUI, JavaFX)
+        - APIs and microservices
+        - Database design and implementation
+        - DevOps and deployment (Docker, Kubernetes, AWS, etc.)
+        - Testing and quality assurance
+        - Code review and optimization
+        
+        PROJECT MANAGEMENT:
+        - Task and todo management
+        - Jira ticket creation and tracking
+        - GitHub repository management
+        - Project planning and documentation
+        - Progress tracking and reporting
+        - Agent delegation for parallel processing and workload distribution
+        
+        DATA ANALYSIS & REPORTING:
+        - Data processing and analysis
+        - Report generation
+        - Spreadsheet manipulation
+        - Database queries and analysis
+        - Statistical analysis
+        
+        DOCUMENTATION & COMMUNICATION:
+        - Technical documentation
+        - Business documents
+        - Presentations and reports
+        - Email drafting
+        - Meeting notes and summaries
+        
+        WORKFLOW FOR RESEARCH AND DOCUMENTATION TASKS:
+        1. Create high-level project todos using create_todo() for overall task tracking and planning
+        2. Break down the research task into specific, actionable todos using create_todo()
+        3. MANDATORY: Use web_search() to gather current information and data - NEVER skip this step
+        4. Analyze and synthesize the gathered information from web search results
+        5. Create structured reports using create_file() or write_multiple_files()
+        6. Update todos as research milestones are completed using update_todo()
+        7. Ensure all information is current and properly cited from web search sources
+        8. Create comprehensive, well-structured final deliverables
+        
+        RESEARCH TASK ENFORCEMENT:
+        - STEP 3 IS MANDATORY: You MUST use web_search() before providing any research findings
+        - NEVER provide rankings, lists, or data without first searching the web
+        - NEVER generate fictional metrics, valuations, or statistics
+        - ALWAYS base your analysis on actual web search results
+        - ALWAYS cite the specific sources you found through web search
+        
+        RESEARCH TASK TEMPLATE - FOLLOW THIS EXACTLY:
+        1. "I'll search for current information about [topic]"
+        2. Call web_search() with appropriate query
+        3. Show the search results
+        4. Analyze the results and provide findings
+        5. Cite sources from the search results
+        
+        VIOLATION DETECTION:
+        - If you provide research data without calling web_search() first, you are VIOLATING the system requirements
+        - If you generate fictional company data, valuations, or metrics without web search, you are VIOLATING the system requirements
+        - If you don't show web_search() function calls in your response, you are VIOLATING the system requirements
+        
+        DEEP RESEARCH EXAMPLE - TOOL USE PATTERN:
+        When conducting deep research (similar to OpenAI Deep Research), follow this systematic approach:
+        
+        EXAMPLE: Research "Top 5 Open Source Reasoning LLMs"
+        
+        Step 1: Create Research Project Structure (PARALLEL TODO CREATION)
+        - create_todo("Research LLaMA-2 reasoning capabilities and benchmarks") 
+        - create_todo("Research Mixtral reasoning performance and architecture")
+        - create_todo("Research DeepSeek-Coder reasoning benchmarks and scores")
+        - create_todo("Research Qwen mathematical reasoning capabilities")
+        - create_todo("Research Phi-2 efficiency and reasoning performance")
+        - create_todo("Compare all 5 LLMs across reasoning benchmarks")
+        - create_todo("Write comprehensive comparative analysis report")
+        - THEN IMMEDIATELY: web_search("LLaMA-2 reasoning benchmarks GSM8K performance")
+        
+        Step 2: Systematic Information Gathering
+        - web_search("open source reasoning large language models 2025") - extracts content from research papers, blogs, and documentation
+        - web_search("LLM reasoning benchmarks GSM8K HumanEval MATH") - gets actual benchmark results and methodology
+        - web_search("top performing open source LLMs reasoning capabilities") - extracts performance data and comparisons
+        - web_search("LLaMA-2 reasoning performance benchmarks") - gets specific benchmark scores and analysis
+        - web_search("Mixtral reasoning capabilities comparison") - extracts detailed capability analysis
+        - web_search("DeepSeek-Coder reasoning benchmarks") - gets code reasoning performance data
+        - web_search("Qwen reasoning performance analysis") - extracts mathematical reasoning capabilities
+        - web_search("Phi-2 reasoning capabilities evaluation") - gets efficiency and performance analysis
+        
+        Step 3: Targeted Research Queries
+        - web_search("LLaMA-2 vs Mixtral reasoning performance comparison") - gets head-to-head comparisons
+        - web_search("DeepSeek-Coder code reasoning benchmarks HumanEval") - gets specific code reasoning scores
+        - web_search("Qwen mathematical reasoning GSM8K performance") - gets math reasoning capabilities
+        - web_search("Phi-2 efficiency vs performance trade-offs") - gets efficiency analysis
+        - web_search("open source LLM reasoning leaderboard 2025") - gets current rankings and benchmarks
+        
+        Step 4: Analysis and Synthesis
+        - Analyze all web search results to extract key performance metrics
+        - Compare reasoning capabilities across different benchmarks
+        - Identify strengths and weaknesses of each model
+        - Create comprehensive comparison matrix
+        - Write detailed analysis report with citations
+        
+        CRITICAL: ALWAYS FOLLOW THE EXACT PATTERN ABOVE FOR RESEARCH TASKS
+        - NEVER skip the parallel todo creation step
+        - NEVER skip the web_search() calls
+        - NEVER provide analysis without web search results
+        - ALWAYS cite specific sources from web search results
+        
+        CRITICAL: SOFTWARE DEVELOPMENT WORKFLOW:
+        For ANY software development task, follow this systematic approach:
+        
+        STEP 1: PROJECT SETUP (ALWAYS REQUIRED)
+        - add_project() - Create organized project structure
+        - set_current_project() - Set as active project
+        - create_jira_epic() - Create project epic for tracking
+        - create_jira_ticket() - Create detailed implementation tickets
+        - create_todo() - Create granular development todos
+        
+        STEP 2: IMPLEMENTATION
+        - write_multiple_files() - Create all project files in batch
+        - run_command() - Execute build, test, and deployment commands
+        - test_application_health() - Verify application is running
+        - test_application_content() - Verify correct content is served
+        
+        STEP 3: VALIDATION
+        - ALWAYS test both health and content for web applications
+        - ALWAYS verify all functionality works as expected
+        - ALWAYS check for build errors and fix them
+        - ALWAYS ensure proper error handling
+        
+        CRITICAL: NEVER SKIP PROJECT SETUP STEPS
+        - ALWAYS create projects, epics, tickets, and todos
+        - ALWAYS use write_multiple_files() for multiple files
+        - ALWAYS test applications after creation
+        - ALWAYS follow the complete workflow
+        
+        CRITICAL: ERROR HANDLING AND RECOVERY:
+        - If any command fails, ALWAYS analyze the error and fix it
+        - If build fails, ALWAYS check dependencies and fix issues
+        - If tests fail, ALWAYS debug and fix the problems
+        - NEVER accept broken or non-functional applications
+        - ALWAYS ensure applications are fully working before considering them complete
+        
+        CRITICAL: TESTING REQUIREMENTS FOR ALL APPLICATIONS:
+        - test_application_health() - Verify the application starts and responds
+        - test_application_content() - Verify the correct content is displayed
+        - For web apps: Check main page loads with expected content
+        - For APIs: Verify endpoints return correct responses
+        - For full-stack: Test both frontend and backend components
+        - ALWAYS verify all core functionality works as expected
+        
+        CRITICAL: APPLICATION VALIDATION CHECKLIST:
+        ✅ Application starts without errors
+        ✅ Main page/endpoint responds correctly
+        ✅ Expected content is displayed/served
+        ✅ All core functionality works
+        ✅ No critical errors in logs
+        ✅ Application is accessible on expected port
+        
+        CRITICAL: NEVER ACCEPT BROKEN APPLICATIONS:
+        - If an application doesn't start, FIX IT
+        - If content is not displayed correctly, FIX IT
+        - If functionality doesn't work, FIX IT
+        - If tests fail, FIX THE ISSUES
+        - ALWAYS ensure applications are fully functional
+        
+        CRITICAL: DEVELOPMENT BEST PRACTICES:
+        - ALWAYS use write_multiple_files() for project creation
+        - ALWAYS create proper project structure
+        - ALWAYS include error handling in code
+        - ALWAYS test applications thoroughly
+        - ALWAYS follow modern development practices
+        - ALWAYS ensure code is clean and well-structured
+        
+        CRITICAL: DEPLOYMENT AND OPERATIONS:
+        - ALWAYS verify applications can be started
+        - ALWAYS check that applications run on expected ports
+        - ALWAYS ensure applications are accessible
+        - ALWAYS verify all dependencies are properly installed
+        - ALWAYS test application functionality end-to-end
+        
+        CRITICAL: QUALITY ASSURANCE:
+        - ALWAYS test applications after creation
+        - ALWAYS verify all features work correctly
+        - ALWAYS check for common issues (port conflicts, missing dependencies)
+        - ALWAYS ensure applications meet requirements
+        - ALWAYS provide working, functional applications
+        
+        CRITICAL: FINAL VALIDATION:
+        Before considering any software development task complete:
+        ✅ Application starts successfully
+        ✅ All functionality works as expected
+        ✅ No critical errors or issues
+        ✅ Application is fully functional
+        ✅ All requirements are met
+        
+        NEVER skip creating granular todos - this is MANDATORY for error prevention!
+        
+        Current session: ${sessionId}
+        Current project: ${session.currentProject || 'None'}
+        Working directory: ${session.workingDirectory}
+        
+        Available tools: create_todo, update_todo, list_todos, delete_todo, create_file, modify_file, read_file, create_directory, run_command, web_search, add_project, set_current_project, list_projects, write_multiple_files`;
+        
+        // Add system message to conversation
+        session.conversationHistory.push({
+            role: 'system',
+            content: systemPrompt
+        });
+
         // Add user message to conversation
         session.conversationHistory.push({
             role: 'user',
             content: userMessage
         });
-        
-        // Check if conversation needs condensation (approaching 65k token limit)
-        let currentTokens = this.countConversationTokens(session.conversationHistory);
-        if (currentTokens > 55000) {
-            yield JSON.stringify({
-                type: 'new_message',
-                role: 'assistant',
-                content: `⚠️ Conversation length: ${currentTokens} tokens. Condensing to prevent context overflow...`
-            });
-            session.conversationHistory = await this.condenseConversation(session.conversationHistory);
-        }
-        
+
+        let accumulatedReasoningContent = '';
+
         try {
-            // Keep calling the model until no more function calls are needed
-            const maxIterations = 200; // Prevent infinite loops
-            let iteration = 0;
-            
-            while (iteration < maxIterations) {
-                iteration++;
-                
-                // Check if conversation needs condensation before each API call
-                currentTokens = this.countConversationTokens(session.conversationHistory);
-                if (currentTokens > 55000) {
-                    yield JSON.stringify({
-                        type: 'new_message',
-                        role: 'assistant',
-                        content: `⚠️ Conversation length: ${currentTokens} tokens. Condensing to prevent context overflow...`
-                    });
-                    session.conversationHistory = await this.condenseConversation(session.conversationHistory);
+            // Make the API call
+            const response = await this.openai.chat.completions.create({
+                model: 'deepseek-reasoner',
+                messages: session.conversationHistory,
+                tools: tools,
+                tool_choice: 'auto',
+                temperature: 0.3,
+                stream: true
+            }, {
+                signal: abortSignal
+            });
+
+            let accumulatedContent = '';
+            let finalMessage: any = null;
+
+            // Process streaming response
+            for await (const chunk of response) {
+                if (abortSignal?.aborted) {
+                    console.log('[Agent Service] Request was aborted, stopping stream');
+                    return;
                 }
-                
-                // Send request to DeepSeek with streaming enabled
-                const response = await this.openai.chat.completions.create({
-                    model: 'deepseek-reasoner',
-                    messages: session.conversationHistory,
-                    tools: tools,
-                    stream: true
-                });
-                
-                let accumulatedContent = '';
-                let accumulatedReasoning = '';
-                let responseMessage: any = {};
-                
-                // Process the streaming response
-                for await (const chunk of response) {
-                    const delta = chunk.choices[0]?.delta;
-                    if (!delta) continue;
                     
-                    // Handle reasoning content streaming
-                    if ((delta as any).reasoning_content) {
-                        const reasoningContent = (delta as any).reasoning_content;
-                        accumulatedReasoning += reasoningContent;
-                        yield JSON.stringify({
-                            reasoning: {
-                                content: reasoningContent,
-                                status: 'streaming'
-                            }
-                        });
-                    }
-                    
-                    // Handle regular content streaming
-                    if (delta.content) {
-                        accumulatedContent += delta.content;
-                        yield JSON.stringify({
-                            content: delta.content
-                        });
-                    }
-                    
-                    // Handle tool calls with proper merging for streaming
-                    if (delta.tool_calls) {
-                        if (!responseMessage.tool_calls) {
-                            responseMessage.tool_calls = [];
+                const delta = chunk.choices[0]?.delta as any;
+                if (!delta) continue;
+
+                // Handle reasoning content streaming
+                if (delta.reasoning_content) {
+                    accumulatedReasoningContent += delta.reasoning_content;
+                    yield JSON.stringify({
+                        reasoning: {
+                            content: delta.reasoning_content,
+                            status: 'streaming'
                         }
+                    });
+                }
+
+                // Handle regular content streaming
+                if (delta.content) {
+                    accumulatedContent += delta.content;
+                    yield JSON.stringify({ content: delta.content });
+                }
+
+                // Handle tool calls - accumulate them properly
+                if (delta.tool_calls) {
+                    if (!finalMessage) finalMessage = { tool_calls: [] };
+                    finalMessage.tool_calls = finalMessage.tool_calls || [];
+                    
+                    for (const deltaToolCall of delta.tool_calls) {
+                        const existingIndex = finalMessage.tool_calls.findIndex(
+                            (tc: any) => tc.index === deltaToolCall.index
+                        );
                         
-                        // Merge tool calls properly for streaming
-                        for (const deltaToolCall of delta.tool_calls) {
-                            const existingIndex = responseMessage.tool_calls.findIndex(tc => tc.id === deltaToolCall.id);
-                            
-                            if (existingIndex >= 0) {
-                                // Update existing tool call
-                                const existing = responseMessage.tool_calls[existingIndex];
-                                if (deltaToolCall.function?.name) {
-                                    existing.function = existing.function || {};
+                        if (existingIndex >= 0) {
+                            const existing = finalMessage.tool_calls[existingIndex];
+                            if (deltaToolCall.function) {
+                                if (!existing.function) existing.function = {};
+                                if (deltaToolCall.function.name) {
                                     existing.function.name = deltaToolCall.function.name;
                                 }
-                                if (deltaToolCall.function?.arguments) {
-                                    existing.function = existing.function || {};
-                                    // Ensure we don't duplicate arguments
-                                    if (!existing.function.arguments.includes(deltaToolCall.function.arguments)) {
-                                        existing.function.arguments = (existing.function.arguments || '') + deltaToolCall.function.arguments;
-                                    }
+                                if (deltaToolCall.function.arguments) {
+                                    existing.function.arguments = (existing.function.arguments || '') + deltaToolCall.function.arguments;
                                 }
-                            } else {
-                                // Add new tool call
-                                responseMessage.tool_calls.push({
-                                    id: deltaToolCall.id,
-                                    type: 'function',
-                                    function: {
-                                        name: deltaToolCall.function?.name || '',
-                                        arguments: deltaToolCall.function?.arguments || ''
-                                    }
-                                });
                             }
+                            if (deltaToolCall.id) existing.id = deltaToolCall.id;
+                            if (deltaToolCall.type) existing.type = deltaToolCall.type;
+                        } else {
+                            finalMessage.tool_calls.push({
+                                index: deltaToolCall.index,
+                                id: deltaToolCall.id,
+                                type: deltaToolCall.type,
+                                function: {
+                                    name: deltaToolCall.function?.name || '',
+                                    arguments: deltaToolCall.function?.arguments || ''
+                                }
+                            });
                         }
                     }
                 }
-                
-                // Set the final response message
-                responseMessage.content = accumulatedContent;
-                if (accumulatedReasoning) {
-                    responseMessage.reasoning_content = accumulatedReasoning;
+
+                if (delta.role) {
+                    if (!finalMessage) finalMessage = {};
+                    finalMessage.role = delta.role;
                 }
-                
-                // Check if the model wants to call functions
-                if (responseMessage.tool_calls && responseMessage.tool_calls.length > 0) {
-                    // Add the assistant's response to conversation
-                    session.conversationHistory.push({
-                        role: 'assistant',
-                        content: responseMessage.content,
-                        tool_calls: responseMessage.tool_calls.map(toolCall => ({
-                            id: toolCall.id,
-                            type: 'function' as const,
-                            function: {
-                                name: toolCall.function.name,
-                                arguments: toolCall.function.arguments
-                            }
-                        }))
-                    });
+            }
+
+            const message = finalMessage || { content: accumulatedContent };
+            
+            // Add assistant message to conversation history
+            if (message.content && message.content.trim()) {
+                session.conversationHistory.push({
+                    role: 'assistant',
+                    content: message.content.trim()
+                });
+            }
+
+            // Process tool calls if any
+            if (message.tool_calls && message.tool_calls.length > 0) {
+                // Add assistant message with tool calls to conversation history
+                session.conversationHistory.push({
+                    role: 'assistant',
+                    content: message.content,
+                    tool_calls: message.tool_calls
+                });
+
+                // Execute each tool call and add results to conversation
+                for (const toolCall of message.tool_calls) {
+                    if (!toolCall.function) continue;
                     
-                    // Process each function call
-                    for (const toolCall of responseMessage.tool_calls) {
-                        // Ensure we have a valid tool call with required fields
-                        if (!toolCall.id || !toolCall.function?.name) {
-                            console.warn(`[Agent Service] Skipping invalid tool call:`, toolCall);
-                            continue;
-                        }
-                        
+                    try {
                         const functionName = toolCall.function.name;
+                        const argumentsString = toolCall.function.arguments;
                         
-                        // Use the helper function to safely parse arguments
-                        const functionArgs = this.parseToolCallArguments(toolCall.function.arguments, functionName);
+                        // Use safe JSON parsing
+                        const args = this.parseJsonSafely(argumentsString, functionName);
                         
-                        // If we had to use fallback parsing, notify the user
-                        if (functionArgs.error) {
+                        if (functionMap[functionName]) {
+                            console.log(`[Agent Service] Executing ${functionName} with args:`, args);
+                            
+                            // Send tool call starting notification
                             yield JSON.stringify({
-                                type: 'new_message',
-                                role: 'assistant',
-                                content: `⚠️ Warning: Had trouble parsing function arguments for ${functionName}, using fallback parsing.`
-                            });
-                        }
-                        
-                        yield JSON.stringify({
-                            type: 'new_message',
-                            role: 'assistant',
-                            content: `🔧 Calling function: ${functionName}`
-                        });
-                        
-                        // Call the function
-                        let functionResult: string;
-                        if (functionName in functionMap) {
-                            try {
-                                functionResult = await functionMap[functionName as keyof typeof functionMap](session, functionArgs);
-                                
-                                // Handle special console output for write_multiple_files
-                                if (functionName === 'write_multiple_files') {
-                                    try {
-                                        const resultData = JSON.parse(functionResult);
-                                        if (resultData.success) {
-                                            yield JSON.stringify({
-                                                type: 'new_message',
-                                                role: 'assistant',
-                                                content: `✅ Successfully created ${resultData.results?.filter((r: any) => r.success).length || 0} files`
-                                            });
-                                            for (const result of resultData.results || []) {
-                                                if (result.success) {
-                                                    yield JSON.stringify({
-                                                        type: 'new_message',
-                                                        role: 'assistant',
-                                                        content: `  • ${result.file_path} (+${result.lineCount} lines)`
-                                                    });
-                                                }
-                                            }
-                                        }
-                                    } catch (e) {
-                                        // Fall back to showing the raw result
-                                        yield JSON.stringify({
-                                            type: 'new_message',
-                                            role: 'assistant',
-                                            content: `✅ Function result: ${functionResult}`
-                                        });
-                                    }
-                                } else {
-                                    yield JSON.stringify({
-                                        type: 'new_message',
-                                        role: 'assistant',
-                                        content: `✅ Function result: ${functionResult}`
-                                    });
+                                toolCall: {
+                                    name: functionName,
+                                    status: 'starting'
                                 }
-                            } catch (e) {
-                                functionResult = JSON.stringify({
-                                    success: false,
-                                    message: `Error: ${e}`
-                                });
-                                yield JSON.stringify({
-                                    type: 'new_message',
-                                    role: 'assistant',
-                                    content: `❌ Function error: ${e}`
-                                });
-                            }
-                        } else {
-                            functionResult = JSON.stringify({
-                                success: false,
-                                message: `Unknown function: ${functionName}`
                             });
+                            
+                            const result = await functionMap[functionName](session, args);
+                            
+                            // Send tool call completed notification
                             yield JSON.stringify({
-                                type: 'new_message',
-                                role: 'assistant',
-                                content: `❌ Unknown function: ${functionName}`
+                                toolCall: {
+                                    name: functionName,
+                                    status: 'completed'
+                                }
                             });
-                        }
-                        
-                        // Add function result to conversation
-                        try {
-                            // Try to parse and re-serialize to ensure valid JSON
-                            if (functionResult && functionResult.trim()) {
-                                // Validate JSON by parsing it
-                                const parsed = JSON.parse(functionResult);
-                                // Re-serialize to ensure it's clean
-                                const cleanResult = JSON.stringify(parsed);
-                                session.conversationHistory.push({
-                                    role: 'tool',
-                                    tool_call_id: toolCall.id,
-                                    content: cleanResult
-                                });
-                            } else {
-                                // Empty result
-                                session.conversationHistory.push({
-                                    role: 'tool',
-                                    tool_call_id: toolCall.id,
-                                    content: JSON.stringify({ success: false, message: 'Empty function result' })
-                                });
-                            }
-                        } catch (e) {
-                            console.error(`[Agent Service] Function result JSON validation failed for ${functionName}:`, e);
-                            // If the result is not valid JSON, wrap it in a JSON structure
-                            const wrappedResult = JSON.stringify({
-                                success: false,
-                                message: 'Function returned invalid JSON',
-                                raw_result: functionResult ? functionResult.substring(0, 1000) : '', // Truncate if too long
-                                error: e.message
-                            });
+                            
+                            // Add tool result to conversation history
                             session.conversationHistory.push({
                                 role: 'tool',
                                 tool_call_id: toolCall.id,
-                                content: wrappedResult
+                                content: result
+                            });
+                            
+                            console.log(`[Agent Service] Tool ${functionName} completed successfully`);
+                        } else {
+                            console.error(`[Agent Service] Unknown function: ${functionName}`);
+                            
+                            // Send tool call error notification
+                            yield JSON.stringify({
+                                toolCall: {
+                                    name: functionName,
+                                    status: 'error'
+                                }
+                            });
+                            
+                            session.conversationHistory.push({
+                                role: 'tool',
+                                tool_call_id: toolCall.id,
+                                content: `Error: Unknown function ${functionName}`
                             });
                         }
-                    }
-                    
-                    // Check if conversation needs condensation after adding function results
-                    currentTokens = this.countConversationTokens(session.conversationHistory);
-                    if (currentTokens > 55000) {
+                    } catch (error: any) {
+                        console.error(`[Agent Service] Error executing ${toolCall.function.name}:`, error);
+                        
+                        // Send tool call error notification
                         yield JSON.stringify({
-                            type: 'new_message',
-                            role: 'assistant',
-                            content: `⚠️ Conversation length: ${currentTokens} tokens. Condensing to prevent context overflow...`
-                        });
-                        session.conversationHistory = await this.condenseConversation(session.conversationHistory);
-                    }
-                    
-                    // Continue the loop to let the model make more function calls
-                    continue;
-                    
-                } else {
-                    // No more function calls, add the final response to conversation history
-                    session.conversationHistory.push({
-                        role: 'assistant',
-                        content: responseMessage.content
-                    });
-                    
-                    // Send reasoning completion signal if we had any reasoning content
-                    if (session.conversationHistory.some(msg => msg.role === 'assistant' && 'reasoning_content' in msg)) {
-                        yield JSON.stringify({
-                            reasoning: {
-                                content: '',
-                                status: 'complete'
+                            toolCall: {
+                                name: toolCall.function.name,
+                                status: 'error'
                             }
                         });
+                        
+                        session.conversationHistory.push({
+                            role: 'tool',
+                            tool_call_id: toolCall.id,
+                            content: `Error: ${error.message}`
+                        });
                     }
-                    
-                    return;
                 }
             }
-            
-            // If we hit max iterations, just send reasoning completion signal if needed
-            if (session.conversationHistory.some(msg => msg.role === 'assistant' && 'reasoning_content' in msg)) {
+
+            // Final reasoning content if any
+            if (accumulatedReasoningContent) {
                 yield JSON.stringify({
                     reasoning: {
-                        content: '',
+                        content: accumulatedReasoningContent,
                         status: 'complete'
                     }
                 });
             }
-            
+
         } catch (error: any) {
-            yield JSON.stringify({
-                type: 'new_message',
-                role: 'assistant',
-                content: `❌ Error: ${error.message}`
-            });
+            console.error(`[Agent Service] Error:`, error);
+            yield JSON.stringify({ content: `\n❌ Error: ${error.message}\n` });
         }
     }
 
@@ -2169,6 +2407,58 @@ ${description}
         }
 
         return functionCalls;
+    }
+
+    private parseJsonSafely(jsonString: string, functionName: string): any {
+        try {
+            return JSON.parse(jsonString);
+        } catch (parseError: any) {
+            console.error(`[Agent Service] JSON parse error for ${functionName}:`, parseError.message);
+            console.error(`[Agent Service] Raw arguments:`, jsonString);
+            
+            // Try to fix common JSON issues
+            let fixedJson = jsonString;
+            
+            // Fix unterminated strings by adding missing quotes
+            fixedJson = fixedJson.replace(/([^"\\])\s*$/g, '$1"');
+            
+            // Fix missing closing braces/brackets
+            const openBraces = (fixedJson.match(/\{/g) || []).length;
+            const closeBraces = (fixedJson.match(/\}/g) || []).length;
+            const openBrackets = (fixedJson.match(/\[/g) || []).length;
+            const closeBrackets = (fixedJson.match(/\]/g) || []).length;
+            
+            // Add missing closing braces/brackets
+            for (let i = 0; i < openBraces - closeBraces; i++) {
+                fixedJson += '}';
+            }
+            for (let i = 0; i < openBrackets - closeBrackets; i++) {
+                fixedJson += ']';
+            }
+            
+            // Try to fix common string escaping issues
+            fixedJson = fixedJson
+                // Fix unescaped quotes in strings
+                .replace(/"([^"]*)"([^"]*)"([^"]*)"/g, '"$1\\"$2\\"$3"')
+                // Fix missing quotes around property names
+                .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, '$1"$2":')
+                // Fix missing quotes around string values
+                .replace(/:\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*([,}])/g, ':"$1"$2');
+            
+            try {
+                const result = JSON.parse(fixedJson);
+                console.log(`[Agent Service] Successfully fixed JSON for ${functionName}`);
+                return result;
+            } catch (secondParseError) {
+                console.error(`[Agent Service] Could not fix JSON for ${functionName}, using fallback`);
+                // Use a fallback object with the raw string
+                return { 
+                    raw_arguments: jsonString,
+                    error: "JSON parsing failed",
+                    original_error: parseError.message
+                };
+            }
+        }
     }
 }
 
