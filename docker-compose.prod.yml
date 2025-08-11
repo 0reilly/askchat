@@ -17,6 +17,8 @@ services:
     networks:
       - app-network
     restart: unless-stopped
+    environment:
+      - STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY}
 
   # Express server
   server:
@@ -25,9 +27,14 @@ services:
       dockerfile: Dockerfile.prod
     env_file:
       - ./server/.env.prod
+    volumes:
+      - ./agent-output:/app/agent-sessions
     environment:
       - NODE_ENV=production
       - MONGO_URI=mongodb://mongo:27017/askchat
+      - AGENT_WORKING_DIR=/app/agent-sessions
+    ports:
+      - "3001:5000"  # Expose server port for debugging
     depends_on:
       - mongo
     networks:
@@ -44,7 +51,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  mongo-data:
+  mongo-data:  # Production database volume
 
 networks:
   app-network:
