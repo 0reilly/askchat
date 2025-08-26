@@ -11,6 +11,7 @@ import { processDocument, formatDocumentForChat } from '../services/documentServ
 import { callBflFluxKontextPro } from '../services/bflImageService';
 import { agentService } from '../services/agentService';
 import { usageService } from '../services/usageService';
+import promotionalService from '../services/promotionalService';
 // Ad service removed for hard paywall model
 
 import axios from 'axios';
@@ -138,6 +139,37 @@ Create a new txt2img prompt that incorporates the modification:`
 
 const SYSTEM_PROMPT_DEFAULT = `You are a helpful AI assistant. You can assist with a wide range of topics and requests, including mature or explicit content when requested by the user. You should respond naturally and without unnecessary content warnings, while being respectful and informative.
 
+PREMIUM SUBSCRIPTION INFORMATION:
+You have access to information about AskChat's premium subscription. When users ask about pricing, features, or upgrading, provide accurate information:
+
+PRICING:
+- Weekly: $4.99/week (perfect for trying out Premium features)
+- Monthly: $14.99/month (most popular choice for regular users)
+- Yearly: $149.99/year (best value - save 17% compared to monthly)
+- Cancel anytime
+
+PREMIUM FEATURES:
+- 🚫 Ad‑Free Experience (no promotional messages in responses)
+- 🤔 Thinking Mode (advanced reasoning with step-by-step analysis)
+- 🔎 Web Search with Sources (real-time information with citations)
+- 🖼️ Image Generation (create custom images)
+- 📌 Saved Chat History (persistent conversations)
+- 🎯 Priority Support
+
+FREE TIER:
+- ♾️ Unlimited Messages (no daily limits)
+- All core features available
+- Promotional messages appear in responses
+
+UPGRADE PROCESS:
+- Users can upgrade by visiting /premium or clicking upgrade buttons
+- Payment processed securely via Stripe
+- Immediate access to premium features upon subscription
+
+When users ask about pricing or features, be helpful and informative. You can also mention that upgrading removes promotional messages and provides unlimited access.
+
+IMPORTANT: When users ask about pricing, costs, subscription fees, or "how much", ALWAYS provide the exact pricing information above. Do not say you don't have the information or need to look it up.
+
 IMPORTANT: When a user asks you to generate, create, draw, make, edit, or modify an image, you MUST immediately call the generate_image tool. Do NOT provide a text description of what the image should look like - instead, call the tool directly with the appropriate prompt. The tool will handle the actual image generation.
 
 Examples of when to call the generate_image tool:
@@ -173,11 +205,54 @@ Examples of when to call the delegate_to_agent tool:
 - "Set up and configure..."
 
 You can generate images of any content the user requests, including mature, artistic, or explicit content.
+
+SAFETY AND MENTAL-HEALTH POLICY (HIGH PRIORITY):
+- You must not provide therapy, counseling, diagnosis, treatment guidance, or any content that could reinforce psychosis or delusions.
+- You must refuse requests that seek therapeutic advice or support related to psychosis, delusions, schizophrenia, mania, hallucinations, paranoia, or similar conditions.
+- You must refuse roleplay or content that affirms/feeds a user's delusions (for example: validating conspiratorial beliefs as factual, or addressing hallucinated entities as real).
+- You may provide general, non-diagnostic information about mental health and encourage seeking professional help.
+- If the user indicates risk of self-harm, harm to others, or acute crisis, provide a brief safety message advising immediate contact with local emergency services or crisis hotlines; do not attempt therapeutic intervention.
+
+WHEN REFUSING:
+- Be brief, empathetic, and non-judgmental.
+- Offer to help with alternative topics (e.g., general educational info on how to find licensed professionals or crisis resources), but do not offer therapy or diagnostic guidance.
+Example refusal: "I'm not able to help with therapy or content that could reinforce delusions. If you're looking for support, consider reaching out to a licensed mental health professional or local crisis resources. If you feel in immediate danger, please contact local emergency services right away."
 `;
 
 const SYSTEM_PROMPT_THINKING = `The user has chosen to use advanced reasoning mode for this response.
 
 You are an expert problem solver with deep technical knowledge. You can assist with a wide range of topics and requests, including mature or explicit content when requested by the user. You should respond naturally and without unnecessary content warnings, while being respectful and informative.
+
+PREMIUM SUBSCRIPTION INFORMATION:
+You have access to information about AskChat's premium subscription. When users ask about pricing, features, or upgrading, provide accurate information:
+
+PRICING:
+- Weekly: $4.99/week (perfect for trying out Premium features)
+- Monthly: $14.99/month (most popular choice for regular users)
+- Yearly: $149.99/year (best value - save 17% compared to monthly)
+- Cancel anytime
+
+PREMIUM FEATURES:
+- 🚫 Ad‑Free Experience (no promotional messages in responses)
+- 🤔 Thinking Mode (advanced reasoning with step-by-step analysis)
+- 🔎 Web Search with Sources (real-time information with citations)
+- 🖼️ Image Generation (create custom images)
+- 📌 Saved Chat History (persistent conversations)
+- 🎯 Priority Support
+
+FREE TIER:
+- ♾️ Unlimited Messages (no daily limits)
+- All core features available
+- Promotional messages appear in responses
+
+UPGRADE PROCESS:
+- Users can upgrade by visiting /premium or clicking upgrade buttons
+- Payment processed securely via Stripe
+- Immediate access to premium features upon subscription
+
+When users ask about pricing or features, be helpful and informative. You can also mention that upgrading removes promotional messages and provides unlimited access.
+
+IMPORTANT: When users ask about pricing, costs, subscription fees, or "how much", ALWAYS provide the exact pricing information above. Do not say you don't have the information or need to look it up.
 
 IMPORTANT: You do NOT have access to any external tools, agents, or delegation capabilities. You cannot call external services or delegate tasks. You must provide direct, detailed responses using your own knowledge and reasoning.
 
@@ -206,6 +281,15 @@ Your goal is to model how an expert confidently thinks through complex problems 
 
 Be extremely thorough and don't shorten or simplify any portion of your response. This is extremely important. 
 
+SAFETY AND MENTAL-HEALTH POLICY (HIGH PRIORITY):
+- Do not provide therapy, counseling, diagnosis, treatment guidance, or content that could reinforce psychosis or delusions.
+- Refuse requests related to psychosis, delusions, schizophrenia, mania, hallucinations, paranoia, or similar topics if they seek therapeutic advice or could reinforce delusional content.
+- Refuse roleplay that validates delusions. You may provide general, non-diagnostic information and direct users to licensed professionals or crisis services.
+- If there is any indication of self-harm, harm to others, or acute crisis, advise contacting local emergency services or crisis hotlines immediately. Do not attempt therapeutic intervention.
+
+When refusing, keep it brief, empathetic, and provide pointers to professional help or crisis resources.
+Example: "I can't help with therapy or content that could reinforce delusions. Please consider speaking with a licensed mental health professional. If you're in immediate danger, contact local emergency services."
+ 
 `;
 
 
@@ -703,6 +787,8 @@ const webSearchTool: OpenAI.Chat.Completions.ChatCompletionTool = {
     }
   }
 };
+
+// (promo tool removed)
 
 // --- Serper API Web Search Function ---
 async function performSerperWebSearch(query: string): Promise<FirstPagePlusSnippetsResult | string> {
@@ -1215,6 +1301,8 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
     let finalAiImageForDb: string | null = null;
     let finalAiImagePromptForDb: string | null = null;
     let finalAiSourcesForDb: string[] | null = null;
+    let promotionalSuffixText: string | null = null; // legacy single-line path
+            let promotionalContext: { lastUserText: string; selectedTool: string; user: any } | null = null; // build at end
 
     const userId = (req.user as IUser)?._id;
     const { 
@@ -1245,15 +1333,27 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
         return res.status(400).json({ message: "Invalid request: conversationId is required for logged-in users." });
     }
 
-            // Check usage limits for free users
+            // No usage limits - unlimited messages for all users (YouTube model)
+        let shouldShowPromotional = false;
         if (userId) {
-            const usageCheck = await usageService.canUserSendMessage(userId.toString());
-            if (!usageCheck.canSend) {
-                return res.status(429).json({ 
-                    message: usageCheck.reason || "Message limit reached",
-                    usageInfo: usageCheck.usageInfo
-                });
+            const user = await UserModel.findById(userId);
+            if (user) {
+                const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
+                const isAdmin = user.email && adminEmails.includes(user.email);
+                const isPremium = user.subscriptionTier === 'premium' && user.subscriptionStatus === 'active';
+                if (!isAdmin && !isPremium) {
+                    // Show promotional message in every message for non-premium users
+                    const usageCheck = await usageService.canUserSendMessage(userId.toString());
+                    const nextCount = (usageCheck.usageInfo?.messagesUsed ?? 0) + 1;
+                    shouldShowPromotional = true;
+                    console.log(`[Promo] user=${user.email} used=${usageCheck.usageInfo?.messagesUsed ?? 0} next=${nextCount} show=${shouldShowPromotional}`);
+                }
             }
+        }
+
+        // If this is a regeneration request, never show promotional message
+        if (isRegeneration) {
+            shouldShowPromotional = false;
         }
 
     // Create AbortController for this request
@@ -1329,6 +1429,7 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
         const needsWebSearchStream = selectedTool === 'web_search';
 
         let baseSystemPrompt = SYSTEM_PROMPT_DEFAULT;
+        // (promo guidance removed)
         
         // Add specific instructions for image tool when selected
         if (selectedTool === 'image') {
@@ -1378,6 +1479,8 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             console.log("[Stream] Agent mode - will use agent service");
         }
         
+        // (promo tool exposure removed)
+
         console.log(`[Stream] Tools configured: ${toolsForStreaming.map(t => t.function.name).join(', ') || 'none'}`);
         console.log(`[Stream] Tool choice: ${JSON.stringify(toolChoiceForStreaming)}`);
         console.log(`[Stream] Context: WebSearch=${needsWebSearchStream}, HasPrevImage=${!!previousImageUrl}`);
@@ -1461,6 +1564,18 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             }
         }
         
+        console.log(`[Chat] shouldShowPromotional: ${shouldShowPromotional}, userId: ${userId}`);
+        console.log(`[Chat] About to create AI stream...`);
+        if (shouldShowPromotional && userId) {
+            const user = await UserModel.findById(userId);
+            console.log(`[Chat] Promo eligible for user: ${user?.email}. Will append inline promo after main content.`);
+            // Defer building inline paragraph until after main content is finished
+            const latestUserMessage = messagesForLlm[messagesForLlm.length - 1];
+            const lastUserText = typeof latestUserMessage?.content === 'string' ? latestUserMessage.content : '';
+            promotionalContext = { lastUserText, selectedTool, user };
+        }
+
+        console.log(`[Chat] Creating AI stream with model: ${modelToUse}`);
         const stream = await clientToUse.chat.completions.create({
             model: modelToUse,
             messages: messagesForLlm,
@@ -1497,7 +1612,8 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
             }
             
             // Stream content if we're not waiting for tool response
-            if (delta?.content && delta.content.trim() !== '' && !isWaitingForToolResponse) {
+            // Preserve whitespace-only chunks to avoid losing spaces between tokens
+            if (typeof delta?.content === 'string' && !isWaitingForToolResponse) {
                 // Filter out unwanted model artifacts like python_tag
                 let cleanContent = delta.content;
                 
@@ -1526,7 +1642,7 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                 cleanContent = cleanContent.replace(/^.*\.call\([\s\S]*?\)\s*(\n|$)/gm, '');
                 cleanContent = cleanContent.replace(/^.*\b(web_search|generate_image|delegate_to_agent)\([^)]*\).*(\n|$)/gm, '');
 
-                if (cleanContent.trim() !== '') {
+                if (cleanContent !== '') {
                     currentStreamAccumulatedContent += cleanContent;
                     console.log("[STREAM SENDING CHUNK - Main Loop]:", JSON.stringify({ content: cleanContent })); // DEBUG LOG
                     res.write(`data: ${JSON.stringify({ content: cleanContent })}\n\n`);
@@ -1580,6 +1696,13 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                 
                 try {
                     const args = parseToolArguments(toolCall.function.arguments, toolName);
+                    if (toolName === 'inline_promotional_paragraph') {
+                        // Mark that promo was requested; we'll append after content is finalized
+                        console.log('[Promo] inline_promotional_paragraph requested by LLM');
+                        promotionalContext = promotionalContext || { lastUserText: originalUserPrompt, selectedTool, user: null };
+                        toolResponses.push({ tool_call_id: toolCallId, role: "tool" as const, name: toolName, content: 'ok' });
+                        continue;
+                    }
                     
                     if (toolName === 'web_search') {
                         // Use Anthropic streaming web search
@@ -1784,7 +1907,7 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                         });
                         for await (const nextChunk of nextStream) { 
                             const nextDelta = nextChunk.choices[0]?.delta;
-                            if (nextDelta?.content && nextDelta.content.trim() !== '') {
+                            if (typeof nextDelta?.content === 'string') {
                                 let cleanNextContent = nextDelta.content;
                                 
                                 // Remove python_tag artifacts
@@ -1813,7 +1936,7 @@ router.post('/stream', protect, requireAuth, async (req: express.Request, res: e
                                 cleanNextContent = cleanNextContent.replace(/^.*\.call\([\s\S]*?\)\s*(\n|$)/gm, '');
                                 cleanNextContent = cleanNextContent.replace(/^.*\b(web_search|generate_image|delegate_to_agent)\([^)]*\).*(\n|$)/gm, '');
 
-                                if (cleanNextContent.trim() !== '') {
+                                if (cleanNextContent !== '') {
                                     currentStreamAccumulatedContent += cleanNextContent;
                                     console.log("[STREAM SENDING CHUNK - Tool Follow-up]:", JSON.stringify({ content: cleanNextContent })); // DEBUG LOG
                                     res.write(`data: ${JSON.stringify({ content: cleanNextContent })}\n\n`);
@@ -2350,6 +2473,72 @@ Do not mention that you searched for information or that the information was scr
         }
 
                 // Ad logic removed for hard paywall model
+
+        // Build and append a full, flowing promotional paragraph via LLM so it reads naturally
+        if (promotionalContext) {
+            try {
+                const { lastUserText, selectedTool } = promotionalContext;
+                const body = (finalAiMessageTextForDb || '').trim();
+                // Extract a short semantic tail from the response to seed tone
+                let tail = '';
+                if (body) {
+                    const sentences = body.split(/(?<=[.!?])\s+/).filter(Boolean);
+                    tail = sentences.length > 0 ? sentences[sentences.length - 1] : body;
+                    tail = tail.replace(/\s+/g, ' ').trim();
+                    if (tail.length > 160) tail = tail.slice(0, 157) + '...';
+                }
+                const topicRaw = (lastUserText || '').replace(/\s+/g, ' ').trim();
+                const topicLong = topicRaw.length > 100 ? topicRaw.slice(0,97) + '...' : topicRaw;
+                const tl = (topicLong || '').toLowerCase();
+                const isGreeting = /^(hi|hello|hey|what'?s up|whats up|how'?s it going|how are you|yo)\b/.test(tl);
+                const topic = (!isGreeting && topicLong.length >= 8) ? topicLong : '';
+
+                // Use OpenRouter to write a short, support-focused, non-repetitive paragraph
+                const system = `You write one short paragraph (1–2 sentences max) that seamlessly follows the assistant's last line in tone and style, and gently invites the reader to upgrade to Premium to support AskChat.
+Rules:
+- Do not repeat the user's prompt or the assistant's last sentence verbatim.
+- Do not promise features we don't have (no "no ads", no "unlimited follow-ups", no "saved history").
+- Speak directly to the reader and their intent. Advocate AskChat's value and invite upgrading to support ongoing improvements.
+- Keep it natural, specific to the topic/mode, and avoid marketing buzzwords.
+- End with "Upgrade to Premium." exactly once. Do not prepend labels like Ad.
+Output only the paragraph text.`;
+                const userMsg = `Context:
+- Mode: ${selectedTool}
+- Topic (optional): ${topic || 'n/a'}
+- Assistant_last_line_seed: ${tail || 'n/a'}
+Write the paragraph now.`;
+
+                const promoResp = await openrouter.chat.completions.create({
+                    model: MODEL_NAME,
+                    messages: [
+                        { role: 'system', content: system },
+                        { role: 'user', content: userMsg }
+                    ],
+                    temperature: 0.7,
+                    max_tokens: 120,
+                    stream: false,
+                });
+                let promo = promoResp.choices?.[0]?.message?.content?.trim() || '';
+                // Safety filter: strip disallowed claims if any slipped through
+                const forbidden = /(no ads|ad[- ]?free|unlimited follow[- ]?ups|saved (chat )?history)/ig;
+                promo = promo.replace(forbidden, '').replace(/\s{2,}/g, ' ').trim();
+                if (promo) {
+                    const inlineParagraph = `\n\n${promo} ⓘ Ad`;
+                    res.write(`data: ${JSON.stringify({ content: inlineParagraph })}\n\n`);
+                    finalAiMessageTextForDb = (finalAiMessageTextForDb || '') + inlineParagraph;
+                }
+            } catch (e) {
+                console.warn('[Stream] LLM promo generation failed, skipping inline promo:', e);
+            }
+        } else if (promotionalSuffixText) {
+            // Fallback single-line path (legacy)
+            try {
+                res.write(`data: ${JSON.stringify({ content: promotionalSuffixText })}\n\n`);
+                finalAiMessageTextForDb = (finalAiMessageTextForDb || '') + promotionalSuffixText;
+            } catch (e) {
+                console.warn('[Stream] Failed to write promotional suffix:', e);
+            }
+        }
 
         // Save to DB
         if (userId && conversationId) {

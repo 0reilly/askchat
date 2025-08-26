@@ -282,9 +282,9 @@ export class BillingService {
           user.subscriptionStatus = subscription.status as IUser['subscriptionStatus'];
           // Determine tier based on price ID - check against all known premium price IDs
           const PREMIUM_PRICE_IDS = [
-            'price_1RXCunPOByW202nKjtPnJceG', // weekly
-            'price_1RXCtvPOByW202nK91KUz1us', // monthly  
-            'price_1RXCunPOByW202nKZaYRGq89', // yearly
+              'price_1RwDIeASrvMvBFbdTPCXP2nm', // weekly
+  'price_1RwDIeASrvMvBFbdY8dbl153', // monthly
+  'price_1RwDIeASrvMvBFbd0QY7fBvv', // yearly
           ];
           
           const hasPremiumPrice = subscription.items.data.some(item => 

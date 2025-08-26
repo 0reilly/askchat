@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, ReactNod
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User } from '../types';
 import { apiService } from '../services/api';
+import { purchasesService } from '../services/purchases';
 
 interface AuthContextType {
   user: User | null;
@@ -15,10 +16,11 @@ interface AuthContextType {
   } | null;
   login: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
   register: (email: string, password: string) => Promise<{ success: boolean; message?: string }>;
+  loginWithApple: () => Promise<{ success: boolean; message?: string }>;
   logout: () => Promise<void>;
   isPremiumUser: () => boolean;
   fetchUserUsage: () => Promise<void>;
-  hasRunOutOfMessages: () => boolean;
+  shouldShowPromotionalMessage: () => boolean;
   updatePremiumStatus: (isPremium: boolean) => Promise<void>;
 }
 
@@ -49,6 +51,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   useEffect(() => {
     checkAuthStatus();
+    // Initialize RevenueCat
+    purchasesService.initialize();
   }, []);
 
   const checkAuthStatus = async () => {
@@ -58,8 +62,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         const currentUser = await apiService.getCurrentUser();
         setUser(currentUser);
         
+        // Initialize RevenueCat with user ID
+        await purchasesService.initialize(currentUser._id);
+        
         // Fetch usage data for non-premium and non-admin users
-        const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+        const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
         const isAdmin = currentUser?.email && adminEmails.includes(currentUser.email);
         const isPremium = currentUser?.subscriptionTier === 'premium' && currentUser?.subscriptionStatus === 'active';
         if (!isPremium && !isAdmin) {
@@ -82,7 +89,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     if (!user) return;
     
     // Check if user is premium or admin
-    const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+    const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
     const isAdmin = user?.email && adminEmails.includes(user.email);
     const isPremium = user?.subscriptionTier === 'premium' && user?.subscriptionStatus === 'active';
     if (isPremium || isAdmin) return;
@@ -125,8 +132,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       await AsyncStorage.setItem('authToken', token);
       setUser(userData);
       
+      // Initialize RevenueCat with user ID
+      await purchasesService.initialize(userData._id);
+      
       // Fetch usage data for non-premium and non-admin users
-      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
       const isAdmin = userData?.email && adminEmails.includes(userData.email);
       const isPremium = userData?.subscriptionTier === 'premium' && userData?.subscriptionStatus === 'active';
       if (!isPremium && !isAdmin) {
@@ -145,8 +155,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       await AsyncStorage.setItem('authToken', token);
       setUser(userData);
       
+      // Initialize RevenueCat with user ID
+      await purchasesService.initialize(userData._id);
+      
       // Fetch usage data for non-premium and non-admin users
-      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
       const isAdmin = userData?.email && adminEmails.includes(userData.email);
       const isPremium = userData?.subscriptionTier === 'premium' && userData?.subscriptionStatus === 'active';
       if (!isPremium && !isAdmin) {
@@ -156,6 +169,33 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       return { success: true };
     } catch (error: any) {
       return { success: false, message: error.message || 'Registration failed' };
+    }
+  };
+
+  const loginWithApple = async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      // Import here to avoid requiring on Android dev where not available
+      const AppleAuth = await import('expo-apple-authentication');
+      const credential = await AppleAuth.signInAsync({
+        requestedScopes: [
+          AppleAuth.AppleAuthenticationScope.FULL_NAME,
+          AppleAuth.AppleAuthenticationScope.EMAIL,
+        ],
+      });
+      if (!credential.identityToken) {
+        return { success: false, message: 'No identity token returned from Apple' };
+      }
+      const { user: userData, token } = await apiService.loginWithApple(credential.identityToken);
+      await AsyncStorage.setItem('authToken', token);
+      setUser(userData);
+      
+      // Initialize RevenueCat with user ID
+      await purchasesService.initialize(userData._id);
+      
+      return { success: true };
+    } catch (error: any) {
+      if (error.code === 'ERR_CANCELED') return { success: false, message: 'Sign in cancelled' };
+      return { success: false, message: error.message || 'Apple Sign-In failed. Ensure Apple Sign-In is enabled for this app in App Store Connect.' };
     }
   };
 
@@ -173,7 +213,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const isPremiumUser = () => {
     // Admin bypass for testing - enable all features for admin users
-    const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+    const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
     const isAdmin = user?.email && adminEmails.includes(user.email);
     
     // Development bypass - uncomment the line below to enable all features for everyone
@@ -182,11 +222,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     return isAdmin || (user?.subscriptionTier === 'premium' && user?.subscriptionStatus === 'active');
   };
 
-  // Ensure admin/premium users never appear out of messages
-  const hasRunOutOfMessages = () => {
+  // Check if promotional message should be shown (every 3rd message for non-premium users)
+  const shouldShowPromotionalMessage = () => {
     if (isPremiumUser()) return false;
     if (!userUsage) return false;
-    return userUsage.isLimitReached || userUsage.messagesUsed >= userUsage.messagesLimit;
+    return userUsage.messagesUsed > 0 && (userUsage.messagesUsed % 3 === 0);
   };
 
   const updatePremiumStatus = async (isPremium: boolean): Promise<void> => {
@@ -209,6 +249,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
           isLimitReached: false,
           timeUntilReset: 0,
         });
+      } else if (isPremium) {
+        // Ensure paywall logic never triggers for premium users
+        setUserUsage(prev => ({
+          messagesUsed: prev?.messagesUsed ?? 0,
+          messagesLimit: prev?.messagesLimit ?? 999999,
+          periodEnd: prev?.periodEnd ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+          isLimitReached: false,
+          timeUntilReset: 0,
+        }));
       } else if (!isPremium) {
         // Refresh usage data for non-premium users
         await fetchUserUsage();
@@ -226,10 +275,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     userUsage,
     login,
     register,
+    loginWithApple,
     logout,
     isPremiumUser,
     fetchUserUsage,
-    hasRunOutOfMessages,
+    shouldShowPromotionalMessage,
     updatePremiumStatus,
   };
 

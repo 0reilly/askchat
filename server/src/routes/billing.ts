@@ -416,9 +416,9 @@ router.post('/create-advertiser-checkout-session', protect, requireAuth, async (
 
 // Define the new Stripe Price IDs
 const PREMIUM_PRICE_IDS = {
-  weekly: 'price_RXCunPOByW202nKjtPnJceG', // Default
-  monthly: 'price_RXCtvPOByW202nK91KUz1us',
-  yearly: 'price_RXCunPOByW202nKZaYRGq89',
+  weekly: 'price_1RwDIeASrvMvBFbdTPCXP2nm', // Default
+  monthly: 'price_1RwDIeASrvMvBFbdY8dbl153',
+  yearly: 'price_1RwDIeASrvMvBFbd0QY7fBvv',
 };
 
 /**
@@ -566,9 +566,9 @@ router.post('/refresh-subscription', protect, requireAuth, async (req, res) => {
         }));
 
         const PREMIUM_PRICE_IDS = [
-            'price_1RXCunPOByW202nKjtPnJceG', // weekly
-            'price_1RXCtvPOByW202nK91KUz1us', // monthly  
-            'price_1RXCunPOByW202nKZaYRGq89', // yearly
+            'price_1RwDIeASrvMvBFbdTPCXP2nm', // weekly
+            'price_1RwDIeASrvMvBFbdY8dbl153', // monthly  
+            'price_1RwDIeASrvMvBFbd0QY7fBvv', // yearly
         ];
 
         // Filter premium subscriptions and prioritize by status and recency

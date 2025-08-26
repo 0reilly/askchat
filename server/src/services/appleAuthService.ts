@@ -2,8 +2,7 @@ import jwt from 'jsonwebtoken';
 import axios from 'axios';
 import UserModel, { IUser } from '../models/User';
 
-// Dynamic import for jose to handle ES module
-let jose: any;
+// Removed global jose variable - using dynamic imports instead
 
 interface ApplePublicKey {
   kty: string;
@@ -64,6 +63,16 @@ class AppleAuthService {
 
   private async verifyAppleIdToken(idToken: string): Promise<AppleIdTokenPayload> {
     try {
+      // Use jsonwebtoken library instead of jose to avoid ES module issues
+      const jwt = require('jsonwebtoken');
+      const jwksClient = require('jwks-rsa');
+      
+      // Decode the JWT payload early to aid debugging (without verification)
+      const decodedPayload: any = jwt.decode(idToken) || {};
+      if (decodedPayload && typeof decodedPayload === 'object') {
+        console.log('[AppleAuthService] Incoming Apple token aud:', decodedPayload.aud);
+      }
+
       // Decode the JWT header to get the key ID
       const decodedHeader = jwt.decode(idToken, { complete: true });
       if (!decodedHeader || typeof decodedHeader === 'string') {
@@ -71,25 +80,41 @@ class AppleAuthService {
       }
 
       const { kid } = decodedHeader.header;
-      const publicKeys = await this.getApplePublicKeys();
-      const publicKey = publicKeys.find(key => key.kid === kid);
-
-      if (!publicKey) {
-        throw new Error('Apple public key not found');
-      }
-
-      // Dynamic import jose if not already loaded
-      if (!jose) {
-        jose = await import('jose');
-      }
-
-      // Convert JWK to PEM format
-      const jwk = await jose.importJWK(publicKey);
       
+      // Create JWKS client
+      const client = jwksClient({
+        jwksUri: 'https://appleid.apple.com/auth/keys',
+        cache: true,
+        cacheMaxEntries: 5,
+        cacheMaxAge: 600000, // 10 minutes
+      });
+      
+      // Get the signing key
+      const key = await new Promise((resolve, reject) => {
+        client.getSigningKey(kid, (err: any, key: any) => {
+          if (err) reject(err);
+          else resolve(key.publicKey || key.rsaPublicKey);
+        });
+      });
+
+      // Build allowed audiences from env (supports comma-separated list)
+      const envAudList = (process.env.APPLE_CLIENT_IDS || process.env.APPLE_CLIENT_ID || '')
+        .split(',')
+        .map(v => v.trim())
+        .filter(Boolean);
+
+      // In non-production environments, allow Expo Go bundle IDs to enable local testing
+      if ((process.env.NODE_ENV || 'development') !== 'production') {
+        const expoIds = ['host.exp.Exponent', 'host.expo.exponent'];
+        expoIds.forEach(id => { if (!envAudList.includes(id)) envAudList.push(id); });
+      }
+
+      console.log('[AppleAuthService] Allowed audiences:', envAudList);
+
       // Verify the token
-      const { payload } = await jose.jwtVerify(idToken, jwk, {
+      const payload = jwt.verify(idToken, key, {
         issuer: this.appleIssuer,
-        audience: process.env.APPLE_CLIENT_ID, // Your app's bundle ID
+        audience: envAudList.length > 0 ? envAudList : undefined,
         algorithms: ['RS256']
       });
 

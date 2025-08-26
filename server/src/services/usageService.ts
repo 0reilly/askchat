@@ -23,31 +23,14 @@ class UsageService {
   /**
    * Check if user can send a message based on their usage
    */
-  async canUserSendMessage(userId: string): Promise<{ canSend: boolean; usageInfo: UsageInfo; reason?: string }> {
+  async canUserSendMessage(userId: string): Promise<{ canSend: boolean; usageInfo: UsageInfo; reason?: string; shouldShowPromotional?: boolean }> {
     try {
       const user = await UserModel.findById(userId);
       if (!user) {
         return {
-          canSend: false,
+          canSend: true, // Always allow messages
           usageInfo: this.getDefaultUsageInfo(),
-          reason: 'User not found'
-        };
-      }
-
-      // Admin users have unlimited messages
-      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
-      if (user.email && adminEmails.includes(user.email)) {
-        return {
-          canSend: true,
-          usageInfo: this.getUnlimitedUsageInfo()
-        };
-      }
-
-      // Premium users have unlimited messages
-      if (user.subscriptionTier === 'premium' && user.subscriptionStatus === 'active') {
-        return {
-          canSend: true,
-          usageInfo: this.getUnlimitedUsageInfo()
+          reason: 'User not found but allowing anyway'
         };
       }
 
@@ -55,27 +38,25 @@ class UsageService {
       const currentUsage = await this.getCurrentUsage(user);
       const usageInfo = this.calculateUsageInfo(currentUsage);
 
-      if (usageInfo.isLimitReached) {
-        // Send subscription email if this is the first time they hit the limit
-        await this.handleLimitReached(user);
-        
-        return {
-          canSend: false,
-          usageInfo,
-          reason: 'Message limit reached. Please upgrade to Premium for unlimited messages.'
-        };
-      }
+      // Always allow messages, but indicate if promotional message should be shown
+      // Show promotional message in every message for non-premium users
+      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
+      const isAdmin = user.email && adminEmails.includes(user.email);
+      const isPremium = user.subscriptionTier === 'premium' && user.subscriptionStatus === 'active';
+      
+      const shouldShowPromotional = !isAdmin && !isPremium;
 
       return {
-        canSend: true,
-        usageInfo
+        canSend: true, // Always allow messages
+        usageInfo,
+        shouldShowPromotional
       };
     } catch (error: any) {
       console.error('[UsageService] Error checking user message permission:', error);
       return {
-        canSend: false,
+        canSend: true, // Always allow messages even on error
         usageInfo: this.getDefaultUsageInfo(),
-        reason: 'Error checking usage limits'
+        reason: 'Error but allowing anyway'
       };
     }
   }
@@ -92,7 +73,7 @@ class UsageService {
       }
 
       // Admin users don't need usage tracking
-      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'];
+      const adminEmails = ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'];
       if (user.email && adminEmails.includes(user.email)) {
         return;
       }

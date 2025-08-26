@@ -34,9 +34,9 @@ import { useChat } from '../context/ChatContext';
 import { useTheme } from '../context/ThemeContext';
 import { RootStackParamList } from '../../App';
 import { Message, ToolType } from '../types';
-import OnboardingModal from '../components/OnboardingModal';
 import AnimatedStreamingText, { AnimatedTextChunk } from '../components/AnimatedStreamingText';
-import { apiService } from '../services/api';
+import PromotionalMessage from '../components/PromotionalMessage';
+import { apiService, API_BASE_URL } from '../services/api';
 
 type ChatScreenRouteProp = RouteProp<RootStackParamList, 'Chat'>;
 type ChatScreenNavigationProp = StackNavigationProp<RootStackParamList, 'Chat'>;
@@ -63,13 +63,13 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [attachedDocument, setAttachedDocument] = useState<string | null>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
-  const [showOnboarding, setShowOnboarding] = useState(false);
+
   const streamingAnimation = useRef(new Animated.Value(0)).current;
   
   const { user, isPremiumUser, userUsage, fetchUserUsage } = useAuth();
 
   const isAdminUser = () => {
-    return user?.email && ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'].includes(user.email);
+    return user?.email && ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'].includes(user.email);
   };
 
   const formatTimeUntilReset = (milliseconds: number): string => {
@@ -89,8 +89,6 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
     selectedTool, 
     setSelectedTool, 
     sendMessage,
-    showPaywall,
-    setShowPaywall,
     activeToolCalls,
     hasStartedStreaming,
     selectConversation,
@@ -111,7 +109,8 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
   }, [conversationId]);
 
   const currentConversation = conversations.find(c => c.id === conversationId);
-  const isStreaming = !!currentConversation?.messages?.some(m => m.isReasoningStreaming);
+  // Treat as streaming if a stream has started (normal content) OR any message is flagged reasoning streaming
+  const isStreaming = hasStartedStreaming || !!currentConversation?.messages?.some(m => m.isReasoningStreaming);
   const scrollPulse = useRef(new Animated.Value(0)).current;
   const [openSourcesById, setOpenSourcesById] = useState<Record<string, boolean>>({});
 
@@ -135,7 +134,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
   const lastStreamingStateRef = useRef(false);
   useEffect(() => {
     if (currentConversation && flatListRef.current) {
-      const hasStreamingMessage = currentConversation.messages.some(msg => msg.isReasoningStreaming);
+      const hasStreamingMessage = hasStartedStreaming || currentConversation.messages.some(msg => msg.isReasoningStreaming);
       
       // Only scroll when streaming state changes from false to true
       if (hasStreamingMessage && !lastStreamingStateRef.current) {
@@ -145,6 +144,25 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
       lastStreamingStateRef.current = hasStreamingMessage;
     }
   }, [currentConversation?.messages]);
+
+  // Auto-scroll as chunks grow while streaming (normal or reasoning)
+  const lastStreamLenRef = useRef(0);
+  useEffect(() => {
+    if (!currentConversation) return;
+    // Look at the latest assistant message
+    const lastAssistant = [...(currentConversation.messages || [])].reverse().find(m => !m.isUser);
+    const lengthNow = (lastAssistant?.text?.length || 0) + (lastAssistant?.reasoningContent?.length || 0);
+    if (isStreaming && lengthNow > lastStreamLenRef.current && flatListRef.current && !showScrollButton) {
+      // Defer slightly to allow layout to settle
+      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 10);
+    }
+    lastStreamLenRef.current = lengthNow;
+  }, [currentConversation?.messages, isStreaming, showScrollButton]);
+
+  // Reset growth tracker when switching conversations
+  useEffect(() => {
+    lastStreamLenRef.current = 0;
+  }, [conversationId]);
 
   // Animate streaming indicator
   useEffect(() => {
@@ -249,13 +267,9 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
       return;
     }
     
-    // Check if user is premium or admin
+    // Check if user is premium or admin - no longer blocking messages
     if (!isPremiumUser() && !isAdminUser()) {
-      // Check if user has run out of messages
-      if (userUsage?.isLimitReached) {
-        setShowPaywall(true);
-        return;
-      }
+      // Let all messages go through, promotional messages will be shown instead of AI response
     }
 
     // Animate button press and haptic feedback
@@ -370,229 +384,318 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
     }
   };
 
-  const renderMessage = useCallback(({ item }: { item: Message }) => {
-    // Hide empty assistant placeholder while waiting for first stream chunk
+  const MessageRow: React.FC<{ item: Message }> = memo(({ item }) => {
+    const [sourcesOpen, setSourcesOpen] = useState(false);
+
     const isEmptyAssistantPlaceholder = !item.isUser 
-      && item.isReasoningStreaming 
       && !item.reasoningContent 
       && (!item.text || item.text.trim() === '') 
       && !item.imageUrl 
       && !item.attachedImageUri 
-      && (!item.sources || item.sources.length === 0);
+      && (!item.sources || item.sources.length === 0)
+      && !item.isPromotional;
+    if (isEmptyAssistantPlaceholder) return null;
 
-    if (isEmptyAssistantPlaceholder) {
-      return null;
+    // Temporary test: Show promotional message for every AI message (remove this later)
+    if (!item.isUser && !item.isPromotional && item.text && item.text.length > 0) {
+      console.log('[ChatScreen] Rendering test promotional message after AI response');
+      const testPromotionalMessage = {
+        type: 'upgrade_prompt' as const,
+        title: "🚀 Ready for Unlimited AI Conversations?",
+        message: "I'm enjoying our chat! To keep the conversation flowing without limits, consider upgrading to Premium for unlimited messages and enhanced features.",
+        ctaText: "Upgrade to Premium",
+        ctaUrl: "/premium",
+        features: [
+          "♾️ Unlimited Conversations",
+          "🚫 No Message Limits", 
+          "⚡ Priority Processing",
+          "🎯 Advanced AI Models",
+          "📊 Conversation Analytics"
+        ]
+      };
+      
+      return (
+        <>
+          <AnimatedMessage>
+            <View style={[
+              styles.messageContainer,
+              item.isUser ? styles.userMessage : styles.aiMessage,
+              {
+                backgroundColor: item.isUser 
+                  ? (isDark ? 'rgba(59, 130, 246, 0.9)' : 'rgba(37, 99, 235, 0.9)')
+                  : (isDark ? 'rgba(31, 41, 55, 0.8)' : 'rgba(255, 255, 255, 0.8)'),
+                borderWidth: 1,
+                borderColor: item.isUser 
+                  ? (isDark ? 'rgba(59, 130, 246, 0.3)' : 'rgba(37, 99, 235, 0.3)')
+                  : (isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'),
+              }
+            ]}>
+              {/* Regular AI message content */}
+              {(item.text || item.isReasoningStreaming || item.reasoningContent) && (
+                <View style={styles.messageContent}>
+                  <View style={styles.aiMessageContent}>
+                    {item.reasoningContent && (
+                      <View style={[styles.reasoningContainer, { backgroundColor: isDark ? 'rgba(75, 85, 99, 0.1)' : 'rgba(229, 231, 235, 0.1)' }]}>
+                        <Text style={[styles.reasoningLabel, { color: isDark ? '#9ca3af' : '#6b7280' }]}>🤔 Reasoning</Text>
+                        <Markdown
+                          style={{
+                            body: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
+                            paragraph: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
+                            code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 6, borderRadius: 4, fontSize: 12 },
+                            code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 2, borderRadius: 2, fontSize: 12 },
+                          }}
+                        >
+                          {item.reasoningContent}
+                        </Markdown>
+                      </View>
+                    )}
+                    {item.text && (
+                      <Markdown
+                        style={{
+                          body: { color: isDark ? '#fff' : '#000' },
+                          heading1: { color: isDark ? '#fff' : '#000', fontSize: 20, fontWeight: 'bold' },
+                          heading2: { color: isDark ? '#fff' : '#000', fontSize: 18, fontWeight: 'bold' },
+                          heading3: { color: isDark ? '#fff' : '#000', fontSize: 16, fontWeight: 'bold' },
+                          paragraph: { color: isDark ? '#fff' : '#000', fontSize: 14 },
+                          code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 8, borderRadius: 4 },
+                          code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 4, borderRadius: 2 },
+                        }}
+                      >
+                        {item.text}
+                      </Markdown>
+                    )}
+                  </View>
+                </View>
+              )}
+            </View>
+          </AnimatedMessage>
+          
+          {/* Test promotional message */}
+          <AnimatedMessage>
+            <View style={[
+              styles.messageContainer,
+              styles.aiMessage,
+              {
+                backgroundColor: isDark ? 'rgba(31, 41, 55, 0.8)' : 'rgba(255, 255, 255, 0.8)',
+                borderWidth: 1,
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)',
+              }
+            ]}>
+              <PromotionalMessage 
+                promotionalData={testPromotionalMessage}
+                onUpgrade={() => {
+                  // Navigate to premium page
+                  navigation.navigate('Premium');
+                }}
+              />
+            </View>
+          </AnimatedMessage>
+        </>
+      );
+    }
+
+    // Handle promotional messages
+    if (item.isPromotional && item.promotionalData) {
+      console.log('[ChatScreen] Rendering promotional message:', item.promotionalData);
+      return (
+        <AnimatedMessage>
+          <View style={[
+            styles.messageContainer,
+            styles.aiMessage,
+            {
+              backgroundColor: isDark ? 'rgba(31, 41, 55, 0.8)' : 'rgba(255, 255, 255, 0.8)',
+              borderWidth: 1,
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)',
+            }
+          ]}>
+            <PromotionalMessage 
+              promotionalData={item.promotionalData}
+              onUpgrade={() => {
+                // Navigate to premium page
+                navigation.navigate('Premium');
+              }}
+            />
+          </View>
+        </AnimatedMessage>
+      );
     }
 
     return (
-    <AnimatedMessage>
-      <View style={[
-        styles.messageContainer,
-        item.isUser ? styles.userMessage : styles.aiMessage,
-        {
-          backgroundColor: item.isUser 
-            ? (isDark ? 'rgba(59, 130, 246, 0.9)' : 'rgba(37, 99, 235, 0.9)')
-            : (isDark ? 'rgba(31, 41, 55, 0.8)' : 'rgba(255, 255, 255, 0.8)'),
-          borderWidth: 1,
-          borderColor: item.isUser 
-            ? (isDark ? 'rgba(59, 130, 246, 0.3)' : 'rgba(37, 99, 235, 0.3)')
-            : (isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'),
-        }
-      ]}>
-      {item.attachedImageUri && (
-        <Image
-          source={{ uri: item.attachedImageUri }}
-          style={styles.attachedImage}
-          resizeMode="cover"
-        />
-      )}
-      
-      {item.imageUrl && (
-        <GeneratedImage imageUrl={item.imageUrl} isDark={isDark} />
-      )}
+      <AnimatedMessage>
+        <View style={[
+          styles.messageContainer,
+          item.isUser ? styles.userMessage : styles.aiMessage,
+          {
+            backgroundColor: item.isUser 
+              ? (isDark ? 'rgba(59, 130, 246, 0.9)' : 'rgba(37, 99, 235, 0.9)')
+              : (isDark ? 'rgba(31, 41, 55, 0.8)' : 'rgba(255, 255, 255, 0.8)'),
+            borderWidth: 1,
+            borderColor: item.isUser 
+              ? (isDark ? 'rgba(59, 130, 246, 0.3)' : 'rgba(37, 99, 235, 0.3)')
+              : (isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'),
+          }
+        ]}>
+          {item.attachedImageUri && (
+            <Image source={{ uri: item.attachedImageUri }} style={styles.attachedImage} resizeMode="cover" />
+          )}
+          {item.imageUrl && (<GeneratedImage imageUrl={item.imageUrl} isDark={isDark} />)}
+          {item.attachedDocumentName && (
+            <View style={styles.documentContainer}>
+              <Ionicons name="document-outline" size={20} color="#666" />
+              <Text style={styles.documentName}>{item.attachedDocumentName}</Text>
+            </View>
+          )}
 
-      {item.attachedDocumentName && (
-        <View style={styles.documentContainer}>
-          <Ionicons name="document-outline" size={20} color="#666" />
-          <Text style={styles.documentName}>{item.attachedDocumentName}</Text>
-        </View>
-      )}
-
-      {/* Sources dropdown - strictly at the bottom of the message, after text */}
-
-      {(item.text || item.isReasoningStreaming || item.reasoningContent) && (
-        <View style={styles.messageContent}>
-          {item.isUser ? (
-            <Text style={[styles.messageText, { color: '#fff' }]}>
-              {item.text}
-            </Text>
-          ) : (
-            <View style={styles.aiMessageContent}>
-              {/* Show reasoning content for thinking mode */}
-              {item.reasoningContent && (
-                <View style={[styles.reasoningContainer, { backgroundColor: isDark ? 'rgba(75, 85, 99, 0.1)' : 'rgba(229, 231, 235, 0.1)' }]}>
-                  <Text style={[styles.reasoningLabel, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-                    🤔 Reasoning
-                  </Text>
-                  <Markdown
-                    style={{
-                      body: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
-                      paragraph: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
-                      code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 6, borderRadius: 4, fontSize: 12 },
-                      code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 2, borderRadius: 2, fontSize: 12 },
-                    }}
-                  >
-                    {item.reasoningContent}
-                  </Markdown>
-                  {item.isReasoningStreaming && (
+          {(item.text || item.isReasoningStreaming || item.reasoningContent) && (
+            <View style={styles.messageContent}>
+              {item.isUser ? (
+                <Text style={[styles.messageText, { color: '#fff' }]}>{item.text}</Text>
+              ) : (
+                <View style={styles.aiMessageContent}>
+                  {item.reasoningContent && (
+                    <View style={[styles.reasoningContainer, { backgroundColor: isDark ? 'rgba(75, 85, 99, 0.1)' : 'rgba(229, 231, 235, 0.1)' }]}>
+                      <Text style={[styles.reasoningLabel, { color: isDark ? '#9ca3af' : '#6b7280' }]}>🤔 Reasoning</Text>
+                      <Markdown
+                        style={{
+                          body: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
+                          paragraph: { color: isDark ? '#d1d5db' : '#4b5563', fontSize: 13 },
+                          code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 6, borderRadius: 4, fontSize: 12 },
+                          code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 2, borderRadius: 2, fontSize: 12 },
+                        }}
+                      >
+                        {item.reasoningContent}
+                      </Markdown>
+                      {item.isReasoningStreaming && (
+                        <Animated.View style={[styles.streamingIndicator, { opacity: streamingAnimation }]}>
+                          <Text style={[styles.streamingText, { color: isDark ? '#9ca3af' : '#6b7280' }]}>●</Text>
+                        </Animated.View>
+                      )}
+                    </View>
+                  )}
+                  {item.text && (
+                    item.isReasoningStreaming ? (
+                      <AnimatedStreamingText
+                        text={item.text}
+                        isStreaming={item.isReasoningStreaming}
+                        chunkDelay={15}
+                        style={{ color: isDark ? '#fff' : '#000', fontSize: 15, lineHeight: 22 }}
+                      />
+                    ) : (
+                      <Markdown
+                        style={{
+                          body: { color: isDark ? '#fff' : '#000' },
+                          heading1: { color: isDark ? '#fff' : '#000', fontSize: 20, fontWeight: 'bold' },
+                          heading2: { color: isDark ? '#fff' : '#000', fontSize: 18, fontWeight: 'bold' },
+                          heading3: { color: isDark ? '#fff' : '#000', fontSize: 16, fontWeight: 'bold' },
+                          paragraph: { color: isDark ? '#fff' : '#000', fontSize: 14 },
+                          code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 8, borderRadius: 4 },
+                          code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 4, borderRadius: 2 },
+                        }}
+                      >
+                        {item.text}
+                      </Markdown>
+                    )
+                  )}
+                  {item.isReasoningStreaming && !item.reasoningContent && !item.text && (
                     <Animated.View style={[styles.streamingIndicator, { opacity: streamingAnimation }]}>
-                      <Text style={[styles.streamingText, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-                        ●
-                      </Text>
+                      <Text style={[styles.streamingText, { color: isDark ? '#9ca3af' : '#6b7280' }]}>●</Text>
                     </Animated.View>
                   )}
                 </View>
               )}
-              
-              {/* Show main content with animation for streaming */}
-              {item.text && (
-                item.isReasoningStreaming ? (
-                  <AnimatedStreamingText
-                    text={item.text}
-                    isStreaming={item.isReasoningStreaming}
-                    chunkDelay={15}
-                    style={{
-                      color: isDark ? '#fff' : '#000',
-                      fontSize: 15,
-                      lineHeight: 22,
-                    }}
-                  />
-                ) : (
-                  <Markdown
-                    style={{
-                      body: { color: isDark ? '#fff' : '#000' },
-                      heading1: { color: isDark ? '#fff' : '#000', fontSize: 20, fontWeight: 'bold' },
-                      heading2: { color: isDark ? '#fff' : '#000', fontSize: 18, fontWeight: 'bold' },
-                      heading3: { color: isDark ? '#fff' : '#000', fontSize: 16, fontWeight: 'bold' },
-                      paragraph: { color: isDark ? '#fff' : '#000', fontSize: 14 },
-                      code_block: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 8, borderRadius: 4 },
-                      code_inline: { backgroundColor: isDark ? '#374151' : '#e5e7eb', padding: 4, borderRadius: 2 },
-                    }}
-                  >
-                    {item.text}
-                  </Markdown>
-                )
-              )}
-              
-              {/* Show streaming indicator for main content only when not using animated text */}
-              {item.isReasoningStreaming && !item.reasoningContent && !item.text && (
-                <Animated.View style={[styles.streamingIndicator, { opacity: streamingAnimation }]}>
-                  <Text style={[styles.streamingText, { color: isDark ? '#9ca3af' : '#6b7280' }]}>
-                    ●
-                  </Text>
-                </Animated.View>
-              )}
             </View>
           )}
-        </View>
-      )}
 
-      {/* Sources dropdown - strictly at the bottom of the message, after the content */}
-      {!item.isUser && item.sources && item.sources.length > 0 && (
-        <View style={{ marginTop: 8 }}>
-          <TouchableOpacity
-            onPress={() => setOpenSourcesById(prev => ({ ...prev, [item.id]: !prev[item.id] }))}
-            activeOpacity={0.7}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '600', color: isDark ? '#a5b4fc' : '#6366f1' }}>
-              🔍 Sources ({item.sources.length}) {openSourcesById[item.id] ? '▲' : '▼'}
-            </Text>
-          </TouchableOpacity>
-          {openSourcesById[item.id] && (
-            <View style={[styles.sourcesContainer, { backgroundColor: isDark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.08)', borderColor: isDark ? 'rgba(99,102,241,0.25)' : 'rgba(99,102,241,0.25)', marginTop: 6 }]}>
-              {item.sources
-                .filter((url) => typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://')))
-                .map((url, index) => {
-                  let domain = url;
-                  try {
-                    const u = new URL(url);
-                    domain = `${u.hostname.replace('www.', '')}${u.pathname.length > 1 ? u.pathname : ''}`;
-                  } catch {}
-                  return (
-                    <TouchableOpacity 
-                      key={index} 
-                      onPress={() => Linking.openURL(url)}
-                      activeOpacity={0.7}
-                    >
-                      <Text style={[styles.sourceLink, { color: isDark ? '#93c5fd' : '#2563eb' }]} numberOfLines={1}>
-                        [{index + 1}] {domain}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+          {!item.isUser && item.sources && item.sources.length > 0 && (
+            <View style={{ marginTop: 8 }}>
+              <TouchableOpacity onPress={() => setSourcesOpen(prev => !prev)} activeOpacity={0.7}>
+                <Text style={{ fontSize: 12, fontWeight: '600', color: isDark ? '#a5b4fc' : '#6366f1' }}>
+                  🔍 Sources ({item.sources.length}) {sourcesOpen ? '▲' : '▼'}
+                </Text>
+              </TouchableOpacity>
+              {sourcesOpen && (
+                <View style={[styles.sourcesContainer, { backgroundColor: isDark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.08)', borderColor: isDark ? 'rgba(99,102,241,0.25)' : 'rgba(99,102,241,0.25)', marginTop: 6 }]}>
+                  {item.sources
+                    .filter((url) => typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://')))
+                    .map((url, index) => {
+                      let domain = url;
+                      try {
+                        const u = new URL(url);
+                        domain = `${u.hostname.replace('www.', '')}${u.pathname.length > 1 ? u.pathname : ''}`;
+                      } catch {}
+                      return (
+                        <TouchableOpacity key={index} onPress={() => Linking.openURL(url)} activeOpacity={0.7}>
+                          <Text style={[styles.sourceLink, { color: isDark ? '#93c5fd' : '#2563eb' }]} numberOfLines={1}>
+                            [{index + 1}] {domain}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                </View>
+              )}
+            </View>
+          )}
+
+          {!item.isUser && (
+            <View style={styles.actionRow}>
+              {item.imageUrl ? (
+                <TouchableOpacity
+                  style={styles.copyButton}
+                  onPress={async () => {
+                    try {
+                      const res = await fetch(item.imageUrl as string);
+                      const blob = await res.blob();
+                      const reader = new FileReader();
+                      reader.onloadend = async () => {
+                        const base64 = reader.result as string;
+                        await Clipboard.setImageAsync(base64);
+                        Alert.alert('Copied', 'Image copied to clipboard');
+                      };
+                      reader.readAsDataURL(blob);
+                    } catch {
+                      Alert.alert('Error', 'Failed to copy image');
+                    }
+                  }}
+                >
+                  <Ionicons name="copy-outline" size={16} color="#666" />
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity style={styles.copyButton} onPress={() => handleCopyMessage(item.text)}>
+                  <Ionicons name="copy-outline" size={16} color="#666" />
+                </TouchableOpacity>
+              )}
+              {item.imageUrl && (
+                <TouchableOpacity
+                  style={styles.copyButton}
+                  onPress={async () => {
+                    try {
+                      const { status } = await MediaLibrary.requestPermissionsAsync();
+                      if (status !== 'granted') {
+                        Alert.alert('Permission required', 'Please allow photo library access to save images.');
+                        return;
+                      }
+                      const downloadRes = await FileSystem.downloadAsync(item.imageUrl as string, FileSystem.documentDirectory + `askchat_${Date.now()}.jpg`);
+                      await MediaLibrary.saveToLibraryAsync(downloadRes.uri);
+                      Alert.alert('Saved', 'Image saved to Photos');
+                    } catch (e) {
+                      Alert.alert('Error', 'Failed to save image');
+                    }
+                  }}
+                  accessibilityLabel="Download image"
+                >
+                  <Ionicons name="download-outline" size={16} color="#666" />
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </View>
-      )}
-      {!item.isUser && (
-        <View style={styles.actionRow}>
-          {item.imageUrl ? (
-            <TouchableOpacity
-              style={styles.copyButton}
-              onPress={async () => {
-                try {
-                  const res = await fetch(item.imageUrl as string);
-                  const blob = await res.blob();
-                  const reader = new FileReader();
-                  reader.onloadend = async () => {
-                    const base64 = reader.result as string;
-                    await Clipboard.setImageAsync(base64);
-                    Alert.alert('Copied', 'Image copied to clipboard');
-                  };
-                  reader.readAsDataURL(blob);
-                } catch {
-                  Alert.alert('Error', 'Failed to copy image');
-                }
-              }}
-            >
-              <Ionicons name="copy-outline" size={16} color="#666" />
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={styles.copyButton}
-              onPress={() => handleCopyMessage(item.text)}
-            >
-              <Ionicons name="copy-outline" size={16} color="#666" />
-            </TouchableOpacity>
-          )}
-          {item.imageUrl && (
-            <TouchableOpacity
-              style={styles.copyButton}
-              onPress={async () => {
-                try {
-                  const { status } = await MediaLibrary.requestPermissionsAsync();
-                  if (status !== 'granted') {
-                    Alert.alert('Permission required', 'Please allow photo library access to save images.');
-                    return;
-                  }
-                  const downloadRes = await FileSystem.downloadAsync(item.imageUrl as string, FileSystem.documentDirectory + `askchat_${Date.now()}.jpg`);
-                  await MediaLibrary.saveToLibraryAsync(downloadRes.uri);
-                  Alert.alert('Saved', 'Image saved to Photos');
-                } catch (e) {
-                  Alert.alert('Error', 'Failed to save image');
-                }
-              }}
-              accessibilityLabel="Download image"
-            >
-              <Ionicons name="download-outline" size={16} color="#666" />
-            </TouchableOpacity>
-          )}
-        </View>
-      )}
-      </View>
-    </AnimatedMessage>
-  );
-  }, [isDark, streamingAnimation, openSourcesById, setOpenSourcesById]);
+      </AnimatedMessage>
+    );
+  });
+
+  const renderMessage = useCallback(({ item }: { item: Message }) => {
+    return <MessageRow item={item} />;
+  }, []);
 
   // Loading Animation Component - Match web app style
   const LoadingAnimation = () => {
@@ -749,14 +852,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
     return (
       <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)' }}>
         <Image
-          source={{ 
-            uri: imageUrl,
-            headers: {
-              'User-Agent': 'AskChat-Mobile/1.0',
-              'Accept': 'image/webp,image/*,*/*;q=0.8',
-            },
-            cache: 'reload'
-          }}
+          source={{ uri: `${API_BASE_URL}/api/image/proxy?url=${encodeURIComponent(imageUrl)}` }}
           style={styles.attachedImage}
           resizeMode="cover"
           onError={handleImageError}
@@ -767,9 +863,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
           key={`${imageUrl}-${retryCount}`} // Force re-render on retry
         />
         {imageLoading && (
-          <View style={[StyleSheet.absoluteFill, { justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.1)' }]}>
-            <Text style={{ color: isDark ? '#fff' : '#000' }}>Loading...</Text>
-          </View>
+          <View style={[StyleSheet.absoluteFill, { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' }]}/>
         )}
       </View>
     );
@@ -910,13 +1004,9 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
   };
 
   return (
-    <SafeAreaView edges={['left','right','bottom']} style={[styles.container, { backgroundColor: isDark ? '#0b0b0e' : '#f7f7fb' }]}>
+    <SafeAreaView edges={['left','right','bottom']} style={[styles.container, { backgroundColor: isDark ? '#111827' : '#ffffff' }]}>
       {/* Background gradient */}
-      <LinearGradient
-        colors={isDark ? ['#1c1c1e', '#131416'] : ['#f7f7fb', '#f7f7fb']}
-        style={StyleSheet.absoluteFillObject}
-        pointerEvents="none"
-      />
+      {/* Solid background to match web app */}
       {/* Header - iOS glass effect */}
       <BlurView intensity={40} tint={isDark ? 'dark' : 'light'} style={[styles.header, { paddingTop: insets.top + 8, borderBottomColor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)', borderBottomWidth: 1 }]}>
         <TouchableOpacity
@@ -938,7 +1028,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
           {!isPremiumUser() && !isAdminUser() && (
             <TouchableOpacity
               style={[styles.getPlusButton, { backgroundColor: isDark ? '#3b82f6' : '#2563eb' }]}
-              onPress={() => setShowOnboarding(true)}
+              onPress={() => navigation.navigate('Premium')}
             >
               <Text style={styles.getPlusText}>Get Plus</Text>
             </TouchableOpacity>
@@ -962,7 +1052,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
       </BlurView>
 
       {/* Admin Mode Indicator - Match web app */}
-      {user && ['adamoreilly@gmail.com', 'admin@askchat.com', 'test@askchat.com'].includes(user.email) && (
+      {user && ['adamoreilly@gmail.com', 'admin@askchat.app', 'test@askchat.app'].includes(user.email) && (
         <View style={[styles.adminBanner, { backgroundColor: isDark ? '#1e40af' : '#3b82f6' }]}>
           <Text style={styles.adminText}>👑 Admin Mode Active</Text>
         </View>
@@ -978,9 +1068,9 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
         contentContainerStyle={styles.messagesContent}
         showsVerticalScrollIndicator={false}
         onContentSizeChange={() => {
-          // Only auto-scroll if user is near bottom and we're streaming
-          if (flatListRef.current && (isStreaming || !showScrollButton)) {
-            flatListRef.current.scrollToEnd({ animated: false });
+          // Auto-scroll when streaming and user hasn't scrolled up
+          if (flatListRef.current && isStreaming && !showScrollButton) {
+            setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 10);
           }
         }}
         maintainVisibleContentPosition={{
@@ -1122,7 +1212,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
             <TouchableOpacity
               style={styles.uploadButton}
               onPress={handleFileUpload}
-              disabled={isLoading || !user || (userUsage?.isLimitReached && !isAdminUser())}
+              disabled={isLoading || !user}
             >
               <Ionicons
                 name="add-outline"
@@ -1144,9 +1234,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
             numberOfLines={input.trim().length === 0 ? 1 : undefined}
             placeholder={
               user 
-                ? (userUsage?.isLimitReached && !isAdminUser() 
-                    ? `Upgrade to continue or wait ${formatTimeUntilReset(userUsage?.timeUntilReset || 0)}`
-                    : "Ask anything...")
+                ? "Ask anything..."
                 : "Sign in to start chatting..."
             }
             placeholderTextColor={isDark ? '#9ca3af' : '#6b7280'}
@@ -1155,7 +1243,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
             multiline
             maxLength={4000}
             editable={Boolean(
-              !isLoading && !!user && ( !(userUsage?.isLimitReached ?? false) || isAdminUser() )
+              !isLoading && !!user
             )}
           />
 
@@ -1178,7 +1266,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                   styles.sendButton,
                   {
                     backgroundColor: isDark ? '#2563eb' : '#111827',
-                    opacity: (!input.trim() && !attachedImage && !attachedDocument) || isLoading || !user || (userUsage?.isLimitReached && !isAdminUser()) ? 0.5 : 1,
+                    opacity: (!input.trim() && !attachedImage && !attachedDocument) || isLoading || !user ? 0.5 : 1,
                     shadowColor: '#000',
                     shadowOpacity: 0.2,
                     shadowRadius: 10,
@@ -1186,7 +1274,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
                   }
                 ]}
                 onPress={handleSend}
-                disabled={(!input.trim() && !attachedImage && !attachedDocument) || isLoading || !user || (userUsage?.isLimitReached && !isAdminUser())}
+                disabled={(!input.trim() && !attachedImage && !attachedDocument) || isLoading || !user}
               >
                 <Ionicons
                   name="send"
@@ -1214,18 +1302,7 @@ const ChatScreen: React.FC<ChatScreenProps> = ({
         )}
       </KeyboardAvoidingView>
       
-      {/* Onboarding Modal (shown for both onboarding and paywall) */}
-      <OnboardingModal
-        isVisible={showPaywall || showOnboarding}
-        onClose={() => {
-          setShowPaywall(false);
-          setShowOnboarding(false);
-        }}
-        onSkip={() => {
-          setShowPaywall(false);
-          setShowOnboarding(false);
-        }}
-      />
+      {/* Promotional messages are now handled inline in the chat */}
     </SafeAreaView>
   );
 };
